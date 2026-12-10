@@ -16,7 +16,7 @@ display_name = "Calculator"
 
 # 3) 锁屏键（方案 C）：
 #    - 短按 (< 500ms)：关闭 LG OLED 面板 + macOS 锁屏 <-> 锁屏状态下再短按直接亮屏唤醒
-#    - 长按 (>= 500ms)：真正待机关机（触发 OLED 像素清理） <-> Wake-on-LAN 开机
+#    - 长按 (>= 500ms)：真正待机关机（触发 OLED 像素清理）+ macOS 锁屏 <-> Wake-on-LAN 开机
 [devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyLock]
 short = { RunShellCommand = "/Users/YOUR_USER/.config/lgtvremote/tv_screen_control.sh screen" }
 long = { RunShellCommand = "/Users/YOUR_USER/.config/lgtvremote/tv_screen_control.sh power" }

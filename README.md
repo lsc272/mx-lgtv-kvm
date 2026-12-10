@@ -208,7 +208,7 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
 利用 OpenLogi 的 `LongPressBinding`（短按 < 500ms / 长按 ≥ 500ms）与 [`macos/tv_screen_control.sh`](macos/tv_screen_control.sh)：
 
 * **短按锁屏键**：关闭 LG 42C4 OLED 面板（`lgtv screen-off`，**不断 HDMI 信号与音频**）+ 调用 macOS 原生 `SACLockScreenImmediate()` 立即锁屏；**在锁屏状态下再次短按锁屏键**，直接触发 `lgtv screen-on` 秒亮屏幕回到密码输入界面（完全无需遥控器！）；若电视已待机则自动 Wake-on-LAN 开机。
-* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`lgtv off`，让 LG 42C4 累计满 4 小时后自动运行 **OLED 像素清理**）↔ 再次长按 Wake-on-LAN 开机。
+* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`lgtv off`，让 LG 42C4 累计满 4 小时后自动运行 **OLED 像素清理**）+ 同步锁定 macOS ↔ 再次长按（或短按）Wake-on-LAN 开机。
 
 部署步骤：
 1. 复制控制脚本并验证状态探测：

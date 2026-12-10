@@ -8,7 +8,7 @@ LOG_DIR="$HOME/Library/Logs/CleverSwitch"
 LOG_FILE="$LOG_DIR/tv_screen_control.log"
 LOCK_DIR="$LOG_DIR/.tv_screen_control.lock"
 
-# 设为 0 可关闭“关屏同时锁屏”，仅关闭 OLED 面板（适合后台挂机运行 GUI / 截屏类自动化任务）
+# 设为 0 可关闭“关屏/关机同时锁屏”，仅控制电视（适合后台挂机运行 GUI / 截屏类自动化任务）
 LOCK_ON_SCREEN_OFF="${LOCK_ON_SCREEN_OFF:-1}"
 
 mkdir -p "$LOG_DIR"
@@ -116,10 +116,18 @@ case "$MODE" in
     ;;
 
   power)
-    # 长按：真正待机关机（触发 OLED 像素清理） <-> WOL 开机
+    # 长按：真正待机关机（触发 OLED 像素清理）(+锁屏) <-> WOL 开机
     if [ "$POWER" = "on" ]; then
       if out="$("$LGTV" off 2>&1)"; then
-        log_msg "[OK] mode=power status=($POWER/$STATE) -> lgtv off: ${out//$'\n'/ }"
+        if [ "$LOCK_ON_SCREEN_OFF" = "1" ]; then
+          if lock_out="$(lock_macos_screen 2>&1)"; then
+            log_msg "[OK] mode=power status=($POWER/$STATE) -> lgtv off + macOS lock: ${out//$'\n'/ }"
+          else
+            log_msg "[WARN] mode=power status=($POWER/$STATE) -> lgtv off ok, macOS lock failed: ${lock_out//$'\n'/ }"
+          fi
+        else
+          log_msg "[OK] mode=power status=($POWER/$STATE) -> lgtv off: ${out//$'\n'/ }"
+        fi
       else
         log_msg "[ERROR] mode=power status=($POWER/$STATE) -> lgtv off failed: ${out//$'\n'/ }"
         exit 1
