@@ -2,7 +2,7 @@
 
 在 **Windows + macOS** 双机环境下，按 **罗技 MX Keys S** 键盘上的 Easy-Switch 按键（`设备1` / `设备2`），同步切换 **MX Master 3S 鼠标通道** 与 **LG OLED 42C4 电视 HDMI 输入源（HDMI 1 / HDMI 2）**，无需购买昂贵且容易影响 4K 144Hz / VRR / HDR 的硬件 KVM。
 
-同时在 **Windows 与 macOS 双端** 结合 **OpenLogi**，将键盘右上角 **锁屏键（`KeyLock`）** 改造为 LG OLED 42C4 的专属护屏遥控器：**短按一键「关屏 + 系统锁屏 ↔ 锁屏黑屏下直接亮屏唤醒」**、**长按一键「真待机关机触发 OLED 像素清理 ↔ Wake-on-LAN 开机」**。
+同时在 **Windows 与 macOS 双端** 结合 **OpenLogi**，将键盘右上角 **锁屏键（`KeyLock`）** 改造为 LG OLED 42C4 的专属护屏遥控器：**短按一键「关屏 + 系统锁屏 ↔ 锁屏黑屏下直接亮屏唤醒」**、**长按一键「真待机关机触发 OLED 像素清理 + 系统锁屏 ↔ Wake-on-LAN 开机」**。
 
 > 本仓库整理自真实环境实测经验，覆盖 **Windows（HDMI 1 / 设备 1）** 与 **macOS（HDMI 2 / 设备 2）** 双端完整配置、脚本优化与踩坑记录（同样适用于 LG C2 / C3 / C4 / G3 / G4 等 webOS OLED 电视）。
 
@@ -125,8 +125,8 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
 
 和 macOS 端一致，利用 Windows 版 **OpenLogi（v0.9.0+）** 的 HID++ `0x1B04` 底层 Divert 接管 `KeyLock`（`0x006F`）长短按双动作，配合零依赖编译的原生 10 KB [`windows/tv_screen_control.cs`](windows/tv_screen_control.cs)：
 
-* **短按锁屏键（< 0.5s）**：调用 `LGTVcli.exe -screenOff` 关闭 LG 42C4 OLED 面板（**不断 HDMI 信号与音频**）+ 直接 Win32 `LockWorkStation()` 锁屏；**在 Windows 锁屏 + 黑屏状态下再次短按锁屏键**，由于 OpenLogi 走 Bolt 接收器底层 Vendor HID++ 通道（不受锁屏 Secure Desktop 拦截），仍可直接触发 `-screenOn` 并通过 `SetThreadExecutionState(ES_DISPLAY_REQUIRED)` 同步唤醒 Windows 显卡输出信号，约 **0.4 秒** 回到解锁界面；若电视已待机则自动 Wake-on-LAN 开机。
-* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`-powerOff`，触发 LG 42C4 累计满 4 小时自动运行 **OLED 像素清理**）↔ 再次按锁屏键 Wake-on-LAN 开机。
+* **短按锁屏键（< 0.5s）**：调用 `LGTVcli.exe -screenOff` 关闭 LG 42C4 OLED 面板（**不断 HDMI 信号与音频**）+ 直接 Win32 `LockWorkStation()` 锁屏；**在 Windows 锁屏 + 黑屏状态下再次短按锁屏键**，由于 OpenLogi 走 Bolt 接收器底层 Vendor HID++ 通道（不受锁屏 Secure Desktop 拦截），仍可直接触发 `-screenOn` 并通过 `SetThreadExecutionState(ES_DISPLAY_REQUIRED)` 同步唤醒 Windows 显卡输出信号，约 **0.4 秒** 回到解锁界面；若电视已待机则自动调用免管理员原生 UDP 广播 Wake-on-LAN 开机。
+* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`-powerOff`，触发 LG 42C4 累计满 4 小时自动运行 **OLED 像素清理**）+ 同步 Windows 锁屏 ↔ 再次短按或长按锁屏键，通过免管理员原生 UDP 广播 Wake-on-LAN 开机并唤醒显示信号。
 
 部署步骤：
 1. **卸载或停用 Logi Options+**（OpenLogi 与 Logi Options+ 不能同时运行，否则会争抢 Bolt 接收器控制权；可在「Windows 设置 → 应用」卸载，或用管理员终端停用并禁用 `OptionsPlusUpdaterService`）。
@@ -243,7 +243,7 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 
 ## 三、实测踩坑与优化总结
 
-### Windows 端踩坑（坑 1 ～ 坑 10）
+### Windows 端踩坑（坑 1 ～ 坑 11）
 
 #### 坑 1：Windows 同时插两个 Logi Bolt 接收器导致联动完全失效
 * **现象**：以前老款 MX Keys（Unifying `0xC52B`）+ MX Master 3S（Bolt `0xC548`）一切正常；换成 MX Keys S 后，把新送的 Bolt 接收器也插上了 Windows，结果按切换键毫无反应。
@@ -293,15 +293,20 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 * **延迟实测**：在 Windows 上，PowerShell 5.1 冷启动约 **1,150 ms**、Python 3.14 冷启动约 **1,198 ms**，叠加 2 次 `LGTVcli.exe`（每次约 **131 ms**）会让整次按键延迟高达 ~1.4 秒；改用 Windows 自带 `csc.exe` 编译的 10 KB 原生 [`windows/tv_screen_control.cs`](windows/tv_screen_control.cs)（冷启动仅 **~25 ms**）后，单次查询降到 **~285 ms**，完整关屏/亮屏总耗时压到 **~0.4 秒**。
 * **防锁屏 1 分钟后唤醒无信号**：Windows 锁屏界面默认闲置 1 分钟会关闭显卡显示器输出信号；如果在唤醒时只给电视发 `-screenOn` / `-powerOn`，LG 42C4 亮屏后可能显示「无信号」。`tv_screen_control.exe` 在唤醒分支中直接 P/Invoke 调用 `kernel32.dll!SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)`（在锁屏会话中依然有效），亮屏同时立刻拉起显卡输出。
 
+#### 坑 11：Windows 普通用户下 `LGTVcli.exe -powerOn` 无法 WOL 唤醒电视且卡死 40 秒
+* **现象**：长按锁屏键将 LG 42C4 真正待机关机后，再按锁屏键无法唤醒，且日志里持续出现 `[SKIP] reason=busy` 长达 40 秒。
+* **原因**：`LGTV Companion` 默认配置 `"WOL": 4`（`WOL_TYPE_AUTO`），`LGTVcli.exe` 在发送单播 WOL 前会调用 `CreateIpNetEntry2` 写临时 ARP 表——这需要**管理员权限**。在 OpenLogi 启动的普通用户进程中该调用静默失败，魔术包发不出去，且 `LGTVcli.exe` 会空等到 `PowerOnTimeOut`（40 秒）才退出；同时 `LGTV Companion` 通常只存了 Wi-Fi MAC，漏了有线 MAC。
+* **解决**：最新版 [`windows/tv_screen_control.cs`](windows/tv_screen_control.cs) 不再依赖 `LGTVcli.exe -powerOn`，而是先做 1.2 秒 TCP 3001 快检，确认待机/关机后自动汇总 `LGTV Companion` 与 `lgtvremote` 中的**全部 MAC（有线 + Wi-Fi）**，绑定到电视所在子网的本地网卡，免管理员权限向子网广播、全局广播及电视 IP 的 9/7 端口连续发 3 轮 UDP 魔术包（约 0.75 秒完成并释放锁），实测秒级 WOL 唤醒。
+
 ---
 
-### macOS 端踩坑（坑 11 ～ 坑 16）
+### macOS 端踩坑（坑 12 ～ 坑 18）
 
-#### 坑 11：从蓝牙切换到 Bolt 后 CleverSwitch 仍滞留旧缓存
+#### 坑 12：从蓝牙切换到 Bolt 后 CleverSwitch 仍滞留旧缓存
 * **现象**：键鼠改走 Bolt 接收器后，`~/.config/cleverswitch/device_cache.json` 中依然记录旧的 `slot: 255`（蓝牙）甚至已淘汰的旧款键盘，导致每次切换白发多余指令或联动不稳。
 * **解决**：删除 `~/.config/cleverswitch/device_cache.json` 并执行 `brew services restart cleverswitch`，让它重新发现 Bolt 下的真实槽位。
 
-#### 坑 12：重复添加 Bolt 设备一路跳到槽位 3 / 4，且界面里看不到旧槽位
+#### 坑 13：重复添加 Bolt 设备一路跳到槽位 3 / 4，且界面里看不到旧槽位
 * **原因**：重复配对同一台键盘时，旧槽位仍残留在接收器硬件里；OpenLogi 的去重逻辑（`duplicate Bolt pairing identity — keeping online slot`）会隐藏离线重复槽位，导致界面看不到也删不掉，再次配对只能继续顺延到下一个空槽位。
 * **解决**：编译并运行仓库附带的 [`macos/bolt_slot_tool.c`](macos/bolt_slot_tool.c) 查看 1～6 号全部硬件槽位，按槽位号解绑僵尸记录，再重启 OpenLogi 后台服务并重新配对即可干净回到槽位 1：
   ```bash
@@ -311,22 +316,29 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
   launchctl kickstart -k "gui/$(id -u)/org.openlogi.agent.service"
   ```
 
-#### 坑 13：为什么锁屏后，短按锁屏键依然能唤醒 LG 电视？（macOS 与 Windows 共通）
+#### 坑 14：为什么锁屏后，短按锁屏键依然能唤醒 LG 电视？（macOS 与 Windows 共通）
 * macOS 锁屏时会开启 **安全输入（Secure Event Input）**，普通系统级键盘钩子（`CGEventTap`）会被系统暂停；
 * 但 OpenLogi 接管 `KeyLock`（`0x006f`）走的是 **Logi Bolt 接收器底层 HID++ `0x1B04` Divert 通道**，直接由后台持续运行的 `openlogi-agent` 读取并执行 `RunShellCommand`，因此**实测在 macOS 锁屏 + 关屏状态下再次短按锁屏键仍可直接点亮屏幕**，并停留在密码解锁界面。
 * 锁屏动作直接调用 macOS 原生 `login.framework` 的 `SACLockScreenImmediate()`，比模拟 `Ctrl+Cmd+Q` 快捷键更稳、无焦点依赖。
 
-#### 坑 14：LG Quick Start+ 待机下 `lgtv power` 可能误判而无法 WOL 开机
+#### 坑 15：LG Quick Start+ 待机下 `lgtv power` 可能误判而无法 WOL 开机
 * **原因**：LG OLED 开启 Quick Start+ 后，电视待机期间 WebSocket 端口有时仍接受连接，`lgtv power` 会误以为电视还开着而再发一次 `turnOff`。
 * **解决**：[`macos/tv_screen_control.sh`](macos/tv_screen_control.sh) 统一先调 `lgtv power-status` 读取 `getPowerState` 真实状态（精准区分 `Active` / `Screen Off` / `Standby` / `off`），再决定发 `screen-off`、`screen-on`、`off` 或 `on`（Wake-on-LAN）。
 
-#### 坑 15：OpenLogi 中 MX Keys S 计算器键设「原生功能」在 macOS 毫无反应
+#### 坑 16：OpenLogi 中 MX Keys S 计算器键设「原生功能」在 macOS 毫无反应
 * **原因**：选择「原生功能」时键盘发送标准 HID Consumer 键值 `AL Calculator`，Windows 原生响应但 **macOS 原生会直接忽略**。
 * **解决**：在 OpenLogi 中将该键改绑为 **打开应用 → `/System/Applications/Calculator.app`**（或 `RunShellCommand` 执行 `open -a Calculator`）。
 
-#### 坑 16：CleverSwitch 默认 Hook 超时（5s）小于 `lgtv` WebSocket 超时（10s），且日志位置不同
+#### 坑 17：CleverSwitch 默认 Hook 超时（5s）小于 `lgtv` WebSocket 超时（10s），且日志位置不同
 * **超时**：`cleverswitch` 默认 5 秒强制杀掉 Hook；电视刚唤醒或 Wi-Fi 抖动时 `lgtv` 可能超过 5 秒，需在 `config.yaml` 中将 `timeout` 设为 `12`。
 * **日志路径**：macOS 上 Homebrew plist 指向的 `/opt/homebrew/var/log/cleverswitch.log` 通常为空，真实主日志在 `~/Library/Logs/CleverSwitch/cleverswitch.log`；切换脚本与屏控脚本日志分别在同目录的 `on_switch.log` 与 `tv_screen_control.log`。
+
+#### 坑 18：`macos/config.yaml` 同时启用 `SWITCH + CONNECT` 时，切去 Windows 后几秒被拉回 HDMI 2
+* **现象**：从 macOS 按「设备1」切到 Windows 后，键鼠已留在设备 1，LG 42C4 先切到了 HDMI 1，但隔 1~2 秒又莫名自动跳回 HDMI 2。
+* **原因**：CleverSwitch 内部用 2 线程 `ThreadPoolExecutor` 并发执行 Hook。当键盘在 Mac 端刚唤醒并按下「设备1」或快速来回切换时，`CONNECT (HDMI 2)` 与 `SWITCH (HDMI 1)` 并发触发；只要 `CONNECT` 晚几毫秒写入 `latest_token` 或排在锁后执行，就会在 `HDMI 1` 完成后再补发一次 `HDMI 2`。
+* **解决（二选一）**：
+  1. **保留 `CONNECT` 但消除竞态（已内置于最新版 [`macos/on_switch.sh`](macos/on_switch.sh)）**：`switch -> 1` 立即记录 `last_switch_out` 时间戳；`connect` 触发后先让步 `0.5s` 并在拿锁前后两次校验，只要 6 秒内刚发生过 `switch -> 1` 就直接跳过。
+  2. **最彻底极简方案**：若 Windows 与 Mac 通常都开机，可直接从 `~/.config/cleverswitch/config.yaml` 删掉 `- CONNECT`，仅保留 `SWITCH`（与 Windows 端对称，彻底零重连干扰），再运行 `brew services restart cleverswitch`。
 
 ---
 

@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -18,6 +22,10 @@ namespace TvScreenControl
             new Regex("\"returnValue\"\\s*:\\s*true", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex StateValueRegex =
             new Regex("\"state\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex IpFieldRegex =
+            new Regex("\"(?:IP|ip)\"\\s*:\\s*\"(\\d+\\.\\d+\\.\\d+\\.\\d+)\"", RegexOptions.Compiled);
+        private static readonly Regex MacAddressRegex =
+            new Regex("\\b([0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})\\b", RegexOptions.Compiled);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool LockWorkStation();
@@ -36,6 +44,12 @@ namespace TvScreenControl
         {
             public bool Ok;
             public string Raw;
+        }
+
+        private sealed class TvNetInfo
+        {
+            public string Ip;
+            public List<string> Macs;
         }
 
         private static int Main(string[] args)
@@ -73,17 +87,28 @@ namespace TvScreenControl
 
             try { Directory.CreateDirectory(logDir); } catch { }
 
+            TvNetInfo netInfo = LoadTvNetInfo(device);
+
+            if (mode == "status")
+            {
+                TvStatus st = File.Exists(lgtvCli) ? GetTvPowerState(lgtvCli, device, netInfo.Ip) : new TvStatus { Power = "off", State = "", Raw = "LGTVcli missing" };
+                Console.WriteLine(string.Format("power={0} state={1} ip={2} macs={3} raw={4}",
+                    st.Power, st.State, netInfo.Ip ?? "", string.Join(",", netInfo.Macs.ToArray()), st.Raw));
+                return 0;
+            }
+
+            if (mode == "wol")
+            {
+                string wolSummary;
+                bool ok = SendNativeWol(netInfo, out wolSummary);
+                Console.WriteLine(wolSummary);
+                return ok ? 0 : 1;
+            }
+
             if (!File.Exists(lgtvCli))
             {
                 WriteLog(logFile, "[ERROR] LGTVcli.exe not found: " + lgtvCli);
                 return 1;
-            }
-
-            if (mode == "status")
-            {
-                TvStatus st = GetTvPowerState(lgtvCli, device);
-                Console.WriteLine(string.Format("power={0} state={1} raw={2}", st.Power, st.State, st.Raw));
-                return 0;
             }
 
             if (mode != "screen" && mode != "power")
@@ -107,21 +132,22 @@ namespace TvScreenControl
                 {
                     RotateLogIfNeeded(logFile);
 
-                    TvStatus st = GetTvPowerState(lgtvCli, device);
+                    TvStatus st = GetTvPowerState(lgtvCli, device, netInfo.Ip);
                     string tag = string.Format("({0}/{1})", st.Power, st.State);
 
                     if (mode == "screen")
                     {
                         if (st.Power != "on")
                         {
-                            ActionResult res = InvokeTvAction(lgtvCli, device, "-powerOn", 0);
-                            if (res.Ok)
+                            string wolSummary;
+                            bool wolOk = SendNativeWol(netInfo, out wolSummary);
+                            WakeWindowsDisplay();
+                            if (wolOk)
                             {
-                                WakeWindowsDisplay();
-                                WriteLog(logFile, "[OK] mode=screen status=" + tag + " -> -powerOn + wake display: " + res.Raw);
+                                WriteLog(logFile, "[OK] mode=screen status=" + tag + " -> native WOL + wake display: " + wolSummary);
                                 return 0;
                             }
-                            WriteLog(logFile, "[ERROR] mode=screen status=" + tag + " -> -powerOn failed: " + res.Raw);
+                            WriteLog(logFile, "[ERROR] mode=screen status=" + tag + " -> native WOL failed: " + wolSummary);
                             return 1;
                         }
 
@@ -164,7 +190,15 @@ namespace TvScreenControl
                             ActionResult res = InvokeTvAction(lgtvCli, device, "-powerOff", 1);
                             if (res.Ok)
                             {
-                                WriteLog(logFile, "[OK] mode=power status=" + tag + " -> -powerOff: " + res.Raw);
+                                if (lockOnScreenOff)
+                                {
+                                    LockWorkStation();
+                                    WriteLog(logFile, "[OK] mode=power status=" + tag + " -> -powerOff + Windows lock: " + res.Raw);
+                                }
+                                else
+                                {
+                                    WriteLog(logFile, "[OK] mode=power status=" + tag + " -> -powerOff (no lock): " + res.Raw);
+                                }
                                 return 0;
                             }
                             WriteLog(logFile, "[ERROR] mode=power status=" + tag + " -> -powerOff failed: " + res.Raw);
@@ -172,14 +206,15 @@ namespace TvScreenControl
                         }
                         else
                         {
-                            ActionResult res = InvokeTvAction(lgtvCli, device, "-powerOn", 0);
-                            if (res.Ok)
+                            string wolSummary;
+                            bool wolOk = SendNativeWol(netInfo, out wolSummary);
+                            WakeWindowsDisplay();
+                            if (wolOk)
                             {
-                                WakeWindowsDisplay();
-                                WriteLog(logFile, "[OK] mode=power status=" + tag + " -> -powerOn + wake display: " + res.Raw);
+                                WriteLog(logFile, "[OK] mode=power status=" + tag + " -> native WOL + wake display: " + wolSummary);
                                 return 0;
                             }
-                            WriteLog(logFile, "[ERROR] mode=power status=" + tag + " -> -powerOn failed: " + res.Raw);
+                            WriteLog(logFile, "[ERROR] mode=power status=" + tag + " -> native WOL failed: " + wolSummary);
                             return 1;
                         }
                     }
@@ -189,6 +224,240 @@ namespace TvScreenControl
                     try { mutex.ReleaseMutex(); } catch { }
                 }
             }
+        }
+
+        private static TvNetInfo LoadTvNetInfo(string deviceId)
+        {
+            TvNetInfo info = new TvNetInfo();
+            info.Ip = null;
+            info.Macs = new List<string>();
+            HashSet<string> seenMacs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1) Read LGTV Companion config.json (ProgramData)
+            string lgtvcCfg = @"C:\ProgramData\LGTV Companion\config.json";
+            if (File.Exists(lgtvcCfg))
+            {
+                try
+                {
+                    string txt = File.ReadAllText(lgtvcCfg, Encoding.UTF8);
+                    string scope = ExtractJsonSection(txt, deviceId);
+                    if (string.IsNullOrEmpty(scope)) scope = txt;
+
+                    Match ipMatch = IpFieldRegex.Match(scope);
+                    if (ipMatch.Success && string.IsNullOrEmpty(info.Ip))
+                    {
+                        info.Ip = ipMatch.Groups[1].Value;
+                    }
+                    foreach (Match m in MacAddressRegex.Matches(scope))
+                    {
+                        AddUniqueMac(m.Groups[1].Value, seenMacs, info.Macs);
+                    }
+                }
+                catch { }
+            }
+
+            // 2) Also read lgtvremote devices.json (contains both wired MAC and wifi_mac if present)
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string lgtvRemoteCfg = Path.Combine(userProfile, @".config\lgtvremote\devices.json");
+            if (File.Exists(lgtvRemoteCfg))
+            {
+                try
+                {
+                    string txt = File.ReadAllText(lgtvRemoteCfg, Encoding.UTF8);
+                    Match ipMatch = IpFieldRegex.Match(txt);
+                    if (ipMatch.Success && string.IsNullOrEmpty(info.Ip))
+                    {
+                        info.Ip = ipMatch.Groups[1].Value;
+                    }
+                    foreach (Match m in MacAddressRegex.Matches(txt))
+                    {
+                        AddUniqueMac(m.Groups[1].Value, seenMacs, info.Macs);
+                    }
+                }
+                catch { }
+            }
+
+            return info;
+        }
+
+        private static string ExtractJsonSection(string json, string key)
+        {
+            string marker = "\"" + key + "\"";
+            int idx = json.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return null;
+            int braceStart = json.IndexOf('{', idx);
+            if (braceStart < 0) return null;
+
+            int depth = 0;
+            for (int i = braceStart; i < json.Length; i++)
+            {
+                if (json[i] == '{') depth++;
+                else if (json[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return json.Substring(braceStart, i - braceStart + 1);
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static void AddUniqueMac(string rawMac, HashSet<string> seen, List<string> list)
+        {
+            string norm = rawMac.Replace("-", ":").ToUpperInvariant();
+            if (norm.Length == 17 && seen.Add(norm))
+            {
+                list.Add(norm);
+            }
+        }
+
+        private static bool IsTcpPortOpen(string ip, int port, int timeoutMs)
+        {
+            if (string.IsNullOrEmpty(ip)) return true;
+            try
+            {
+                using (TcpClient client = new TcpClient())
+                {
+                    IAsyncResult ar = client.BeginConnect(ip, port, null, null);
+                    bool signaled = ar.AsyncWaitHandle.WaitOne(timeoutMs, false);
+                    if (!signaled) return false;
+                    client.EndConnect(ar);
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static byte[] BuildMagicPacket(string mac)
+        {
+            string hex = mac.Replace(":", "").Replace("-", "");
+            if (hex.Length != 12) return null;
+
+            byte[] macBytes = new byte[6];
+            for (int i = 0; i < 6; i++)
+            {
+                macBytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            }
+
+            byte[] packet = new byte[102];
+            for (int i = 0; i < 6; i++) packet[i] = 0xFF;
+            for (int i = 0; i < 16; i++)
+            {
+                Buffer.BlockCopy(macBytes, 0, packet, 6 + i * 6, 6);
+            }
+            return packet;
+        }
+
+        private static List<IPAddress> GetLocalLanAddresses(string tvIp)
+        {
+            List<IPAddress> matched = new List<IPAddress>();
+            List<IPAddress> all = new List<IPAddress>();
+            string tvPrefix = null;
+            if (!string.IsNullOrEmpty(tvIp))
+            {
+                string[] parts = tvIp.Split('.');
+                if (parts.Length == 4) tvPrefix = parts[0] + "." + parts[1] + "." + parts[2] + ".";
+            }
+
+            try
+            {
+                foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    IPInterfaceProperties props = nic.GetIPProperties();
+                    foreach (UnicastIPAddressInformation uni in props.UnicastAddresses)
+                    {
+                        if (uni.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string ipStr = uni.Address.ToString();
+                        all.Add(uni.Address);
+                        if (tvPrefix != null && ipStr.StartsWith(tvPrefix))
+                        {
+                            matched.Add(uni.Address);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return matched.Count > 0 ? matched : all;
+        }
+
+        private static bool SendNativeWol(TvNetInfo netInfo, out string summary)
+        {
+            if (netInfo.Macs.Count == 0)
+            {
+                summary = "no TV MAC addresses found in config";
+                return false;
+            }
+
+            List<IPAddress> targets = new List<IPAddress>();
+            if (!string.IsNullOrEmpty(netInfo.Ip))
+            {
+                string[] parts = netInfo.Ip.Split('.');
+                IPAddress subnetBc;
+                if (parts.Length == 4 && IPAddress.TryParse(parts[0] + "." + parts[1] + "." + parts[2] + ".255", out subnetBc))
+                {
+                    targets.Add(subnetBc);
+                }
+                IPAddress directIp;
+                if (IPAddress.TryParse(netInfo.Ip, out directIp))
+                {
+                    targets.Add(directIp);
+                }
+            }
+            targets.Add(IPAddress.Broadcast);
+
+            List<IPAddress> localIps = GetLocalLanAddresses(netInfo.Ip);
+            if (localIps.Count == 0) localIps.Add(IPAddress.Any);
+
+            int[] ports = new int[] { 9, 7 };
+            int sentCount = 0;
+
+            // Send 3 quick bursts (0ms, 250ms, 500ms) for Wi-Fi WOL reliability without long blocking
+            for (int burst = 0; burst < 3; burst++)
+            {
+                foreach (IPAddress localIp in localIps)
+                {
+                    try
+                    {
+                        using (UdpClient udp = new UdpClient(new IPEndPoint(localIp, 0)))
+                        {
+                            udp.EnableBroadcast = true;
+                            foreach (string mac in netInfo.Macs)
+                            {
+                                byte[] packet = BuildMagicPacket(mac);
+                                if (packet == null) continue;
+                                foreach (IPAddress target in targets)
+                                {
+                                    foreach (int port in ports)
+                                    {
+                                        try
+                                        {
+                                            udp.Send(packet, packet.Length, new IPEndPoint(target, port));
+                                            sentCount++;
+                                        }
+                                        catch { }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                if (burst < 2) Thread.Sleep(250);
+            }
+
+            summary = string.Format("sent {0} WOL packets for macs=[{1}] via [{2}]",
+                sentCount,
+                string.Join(",", netInfo.Macs.ToArray()),
+                string.Join(",", localIps.ConvertAll(delegate(IPAddress a) { return a.ToString(); }).ToArray()));
+            return sentCount > 0;
         }
 
         private static string RunLgtvCli(string lgtvCli, string arguments, int timeoutMs)
@@ -218,12 +487,21 @@ namespace TvScreenControl
             }
         }
 
-        private static TvStatus GetTvPowerState(string lgtvCli, string device)
+        private static TvStatus GetTvPowerState(string lgtvCli, string device, string tvIp)
         {
-            string raw = RunLgtvCli(lgtvCli, "-request com.webos.service.tvpower/power/getPowerState " + device, 6000);
             TvStatus st = new TvStatus();
             st.Power = "off";
             st.State = string.Empty;
+            st.Raw = string.Empty;
+
+            // Fast TCP 3001 probe: tolerate Wi-Fi DTIM wakeup (~1.2s) while failing fast when TV is off
+            if (!IsTcpPortOpen(tvIp, 3001, 1200))
+            {
+                st.Raw = "tcp:3001 unreachable";
+                return st;
+            }
+
+            string raw = RunLgtvCli(lgtvCli, "-request com.webos.service.tvpower/power/getPowerState " + device, 5000);
             st.Raw = raw;
 
             if (ReturnValueTrueRegex.IsMatch(raw))
@@ -249,10 +527,9 @@ namespace TvScreenControl
         private static ActionResult InvokeTvAction(string lgtvCli, string device, string actionArg, int retries)
         {
             string lastRaw = string.Empty;
-            int timeoutMs = actionArg == "-powerOn" ? 45000 : 8000;
             for (int attempt = 0; attempt <= retries; attempt++)
             {
-                lastRaw = RunLgtvCli(lgtvCli, actionArg + " " + device, timeoutMs);
+                lastRaw = RunLgtvCli(lgtvCli, actionArg + " " + device, 8000);
                 if (ReturnValueTrueRegex.IsMatch(lastRaw))
                 {
                     ActionResult ok = new ActionResult();

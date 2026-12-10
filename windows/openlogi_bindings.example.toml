@@ -11,7 +11,7 @@ schema_version = 11
 
 # 锁屏键（KeyLock / CID 0x006F）：
 #   - 短按 (< 500ms)：关闭 LG OLED 面板 + Windows 锁屏 <-> 锁屏黑屏下再短按直接亮屏并唤醒显卡显示信号
-#   - 长按 (>= 500ms)：真正待机关机（触发 OLED 像素清理） <-> Wake-on-LAN 开机并唤醒显示信号
+#   - 长按 (>= 500ms)：真正待机关机（触发 OLED 像素清理）+ Windows 锁屏 <-> 免管理员原生 Wake-on-LAN 开机并唤醒显示信号
 [devices."serial:your_mx_keys_s_serial_lowercase".bindings.KeyLock]
 short = { RunShellCommand = 'C:\Users\YOUR_USER\.config\lgtvremote\tv_screen_control.exe screen' }
 long = { RunShellCommand = 'C:\Users\YOUR_USER\.config\lgtvremote\tv_screen_control.exe power' }

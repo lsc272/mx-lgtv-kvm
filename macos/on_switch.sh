@@ -10,8 +10,11 @@ STATE_DIR="$LOG_DIR/.on_switch_state"
 LOCK_DIR="$STATE_DIR/lock"
 LATEST_FILE="$STATE_DIR/latest_token"
 LAST_SENT_FILE="$STATE_DIR/last_sent"
+LAST_SWITCH_OUT_FILE="$STATE_DIR/last_switch_out"
 
 DEBOUNCE_SEC=2
+SWITCH_OUT_GUARD_SEC=6
+CONNECT_YIELD_SEC=0.5
 MAX_ATTEMPTS=2
 RETRY_DELAY_SEC=0.5
 
@@ -68,6 +71,31 @@ fi
 
 rotate_log_if_needed
 
+is_recent_switch_out() {
+  if [ -f "$LAST_SWITCH_OUT_FILE" ]; then
+    local last_sw now_sw
+    last_sw="$(cat "$LAST_SWITCH_OUT_FILE" 2>/dev/null || echo 0)"
+    now_sw="$(date +%s)"
+    if [ -n "$last_sw" ] && [ "$last_sw" -gt 0 ] && [ $((now_sw - last_sw)) -lt "$SWITCH_OUT_GUARD_SEC" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# 防止并发竞态：
+#   1) 按设备 1 切出到 Windows 时立即记录切出时间戳
+#   2) 收到 CONNECT 时先让步 0.5s，若 6s 内刚发生过 switch -> 1 则直接忽略，避免把电视拉回 HDMI 2
+if [ "$EVENT" = "switch" ] && [ "$TARGET_INPUT" = "1" ]; then
+  printf '%s\n' "$(date +%s)" > "${LAST_SWITCH_OUT_FILE}.$$" && mv "${LAST_SWITCH_OUT_FILE}.$$" "$LAST_SWITCH_OUT_FILE"
+elif [ "$EVENT" = "connect" ]; then
+  sleep "$CONNECT_YIELD_SEC"
+  if is_recent_switch_out; then
+    log_msg "[SKIP] event=$EVENT host=mac input=$TARGET_INPUT reason=recent_switch_out(${SWITCH_OUT_GUARD_SEC}s)"
+    exit 0
+  fi
+fi
+
 # 标记最新一次触发，防止快速连按设备 1/2 时旧任务覆盖新任务
 MY_TOKEN="$(date +%s)-$$-$RANDOM"
 printf '%s\n' "$MY_TOKEN" > "${LATEST_FILE}.$$" && mv "${LATEST_FILE}.$$" "$LATEST_FILE"
@@ -112,6 +140,11 @@ LOCK_ACQUIRED=1
 
 if is_superseded; then
   log_msg "[SKIP] event=$EVENT host=$TARGET_HOST input=$TARGET_INPUT reason=superseded"
+  exit 0
+fi
+
+if [ "$EVENT" = "connect" ] && is_recent_switch_out; then
+  log_msg "[SKIP] event=$EVENT host=mac input=$TARGET_INPUT reason=recent_switch_out_after_lock(${SWITCH_OUT_GUARD_SEC}s)"
   exit 0
 fi
 
