@@ -1,0 +1,17 @@
+# OpenLogi (Windows v0.9.0+) MX Keys S 锁屏键配置片段示例
+# 将以下段落合并到 %USERPROFILE%\.config\openlogi\config.toml 中对应的 MX Keys S 设备节下：
+#   1. 序列号键名必须使用【全小写】！"openlogi list" 打印的是大写，但 config.toml 区分大小写且统一存全小写
+#      （建议先启动一次 OpenLogi，再直接照搬 config.toml 里已生成的 "serial:xxxxxxxxxxxx" 节名）
+#   2. 将 YOUR_USER 替换为你的 Windows 用户名（若用户名包含空格，建议把 tv_screen_control.exe 放到无空格路径如 C:\Tools\）
+#   3. OpenLogi v0.9.0 在 Windows 下执行 RunShellCommand 会转义双引号，因此命令中请勿包含任何双引号
+#   4. short/long 长短按双动作配置好后，不要再去 OpenLogi 图形界面重选锁屏键，否则会覆盖回单动作
+#   5. 仅关屏不锁屏（例如挂机跑 GUI 自动化）可在末尾加 --no-lock
+
+schema_version = 11
+
+# 锁屏键（KeyLock / CID 0x006F）：
+#   - 短按 (< 500ms)：关闭 LG OLED 面板 + Windows 锁屏 <-> 锁屏黑屏下再短按直接亮屏并唤醒显卡显示信号
+#   - 长按 (>= 500ms)：真正待机关机（触发 OLED 像素清理） <-> Wake-on-LAN 开机并唤醒显示信号
+[devices."serial:your_mx_keys_s_serial_lowercase".bindings.KeyLock]
+short = { RunShellCommand = 'C:\Users\YOUR_USER\.config\lgtvremote\tv_screen_control.exe screen' }
+long = { RunShellCommand = 'C:\Users\YOUR_USER\.config\lgtvremote\tv_screen_control.exe power' }

@@ -1,6 +1,7 @@
 # Local logs and device cache
 *.log
 *.tmp
+*.exe
 device_cache.json
 devices.json
 .DS_Store
