@@ -1,0 +1,22 @@
+# OpenLogi (macOS) MX Keys S 键位配置片段示例
+# 将以下段落合并到 ~/.config/openlogi/config.toml 中对应的 MX Keys S 设备节下：
+#   1. 将 YOUR_MX_KEYS_S_SERIAL 替换为你的设备实际 serial（可在原 config.toml 中查看）
+#   2. 将 /Users/YOUR_USER 替换为你的实际主目录绝对路径
+#   3. 注意：short/long 长短按双动作配置好后，不要再去 OpenLogi 图形界面重选该键，否则会覆盖回单动作
+
+# 1) 计算器键：macOS 原生不响应标准 AL Calculator 键值，需显式绑定打开系统计算器
+[devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyCalculator.OpenApplication]
+path = "/System/Applications/Calculator.app"
+display_name = "Calculator"
+
+# 2) 截屏键（可选）：短按区域截屏 + 长按录屏（以 Snapzy / macOS 默认快捷键为例）
+# [devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyScreenCapture]
+# short = { CustomShortcut = "Cmd+Shift+4" }
+# long = { CustomShortcut = "Cmd+Shift+5" }
+
+# 3) 锁屏键（方案 C）：
+#    - 短按 (< 500ms)：关闭 LG OLED 面板 + macOS 锁屏 <-> 锁屏状态下再短按直接亮屏唤醒
+#    - 长按 (>= 500ms)：真正待机关机（触发 OLED 像素清理） <-> Wake-on-LAN 开机
+[devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyLock]
+short = { RunShellCommand = "/Users/YOUR_USER/.config/lgtvremote/tv_screen_control.sh screen" }
+long = { RunShellCommand = "/Users/YOUR_USER/.config/lgtvremote/tv_screen_control.sh power" }

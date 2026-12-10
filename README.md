@@ -1,27 +1,33 @@
-# MX Keys S + MX Master 3S + LG OLED 42C4 Windows 一键软件 KVM 切换指南
+# MX Keys S + MX Master 3S + LG OLED 42C4 双端（Windows + macOS）一键软件 KVM 与 OLED 护屏指南
 
-在 Windows 端实现按 **罗技 MX Keys S** 键盘上的 Easy-Switch 按键（`设备1` / `设备2`），同步切换 **MX Master 3S 鼠标通道** 与 **LG OLED 42C4 电视 HDMI 输入源（HDMI 1 / HDMI 2）**，无需购买昂贵且容易影响 4K 144Hz / VRR / HDR 的硬件 KVM。
+在 **Windows + macOS** 双机环境下，按 **罗技 MX Keys S** 键盘上的 Easy-Switch 按键（`设备1` / `设备2`），同步切换 **MX Master 3S 鼠标通道** 与 **LG OLED 42C4 电视 HDMI 输入源（HDMI 1 / HDMI 2）**，无需购买昂贵且容易影响 4K 144Hz / VRR / HDR 的硬件 KVM。
 
-> 本仓库整理自真实环境实测经验，聚焦 **Windows 端配置、脚本优化与踩坑记录**（同样适用于 LG C2 / C3 / C4 / G3 / G4 等 webOS OLED 电视）。
+同时在 macOS 端结合 **OpenLogi + `lgtv`**，将键盘右上角 **锁屏键** 改造为 LG OLED 42C4 的专属护屏遥控器：**短按一键「关屏 + macOS 锁屏 ↔ 锁屏下直接亮屏唤醒」**、**长按一键「真待机关机触发 OLED 像素清理 ↔ Wake-on-LAN 开机」**。
+
+> 本仓库整理自真实环境实测经验，覆盖 **Windows（HDMI 1 / 设备 1）** 与 **macOS（HDMI 2 / 设备 2）** 双端完整配置、脚本优化与踩坑记录（同样适用于 LG C2 / C3 / C4 / G3 / G4 等 webOS OLED 电视）。
 
 ---
 
 ## 工作原理
 
-LG OLED 电视不支持传统显示器的 DDC/CI 切信号源，因此通过 **本地局域网 webOS WebSocket** 切 HDMI，并由 **CleverSwitch** 接管键鼠同步切换：
+LG OLED 电视不支持传统显示器的 DDC/CI 切信号源，因此通过 **本地局域网 webOS WebSocket** 切 HDMI / 控制面板开关，并由 **CleverSwitch** 接管键鼠 Easy-Switch 同步切换：
 
 ```mermaid
 flowchart LR
-    A["MX Keys S<br/>按 Easy-Switch 1 / 2"] --> B["单个 Logi Bolt 接收器<br/>(VID 046D / PID C548)"]
-    B --> C["CleverSwitch (v2.2.13+)<br/>HID++ 0x1814 监听"]
+    A["MX Keys S<br/>按 Easy-Switch 1 / 2"] --> B["单机单枚 Logi Bolt 接收器<br/>(VID 046D / PID C548)"]
+    B --> C["CleverSwitch<br/>HID++ 0x1814 监听"]
     C --> D["HID++ CHANGE_HOST<br/>同步切换 MX Master 3S"]
-    C --> E["异步触发 SWITCH Hook<br/>on_switch.bat"]
-    E --> F["LGTVcli.exe (原生 C++)<br/>局域网 WebSocket (~160ms)"]
-    F --> G["LG OLED 42C4<br/>切换 HDMI 1 / HDMI 2"]
+    C --> E1["Windows Hook<br/>on_switch.bat -> LGTVcli.exe (~160ms)"]
+    C --> E2["macOS Hook<br/>on_switch.sh -> lgtv CLI (防抖+防乱序+重试)"]
+    E1 --> G["LG OLED 42C4<br/>切换 HDMI 1 (Win) / HDMI 2 (Mac)"]
+    E2 --> G
+    K["macOS 锁屏键 (KeyLock)<br/>OpenLogi HID++ Divert"] --> T["tv_screen_control.sh<br/>短按: 关屏+锁屏/唤醒<br/>长按: 真待机/WOL开机"]
+    T --> G
 ```
 
 * **在 Windows（设备 1）按「设备2」**：Windows 端 CleverSwitch 把键盘和鼠标同时切到通道 2，并触发 `on_switch.bat` 将 LG 42C4 切到 **HDMI 2**。
-* **在 Windows 下误切电视信号源后按「设备1」**：触发 `on_switch.bat` 将 LG 42C4 拉回 **HDMI 1**（从另一台主机切回设备 1 时由另一台主机负责切回 HDMI 1，不会重复冲突）。
+* **在 macOS（设备 2）按「设备1」**：macOS 端 CleverSwitch 把键盘和鼠标同时切到通道 1，并触发 `on_switch.sh` 将 LG 42C4 切到 **HDMI 1**。
+* **Windows 关机/休眠时切回 macOS**：若 macOS 端启用了 `SWITCH + CONNECT`，键盘切回 Mac 重连 Bolt 时可由 Mac 端直接拉回 **HDMI 2**，不依赖 Windows 端在线。
 
 ---
 
@@ -29,17 +35,25 @@ flowchart LR
 
 ```text
 mx-lgtv-kvm/
-├── README.md                     # 本指南（完整步骤 + 踩坑清单）
-└── windows/
-    ├── config.yaml               # CleverSwitch Hook 配置（含 timeout: 10）
-    ├── on_switch.bat             # 推荐：原生 LGTVcli.exe 切换 + JSON 校验 + 自动重试 + 错误日志
-    ├── on_switch_lgtv.bat        # 备选：使用 Python lgtv CLI (lgtvremote) 切换 HDMI
-    └── run_cleverswitch.vbs      # 开机隐藏后台启动脚本（展开环境变量 + WMI 防多开）
+├── README.md                              # 本指南（Windows + macOS 完整步骤 + 踩坑清单）
+├── windows/
+│   ├── config.yaml                        # Windows CleverSwitch Hook 配置（含 timeout: 10）
+│   ├── on_switch.bat                      # 推荐：原生 LGTVcli.exe 切换 + JSON 校验 + 自动重试 + 错误日志
+│   ├── on_switch_lgtv.bat                 # 备选：使用 Python lgtv CLI (lgtvremote) 切换 HDMI
+│   └── run_cleverswitch.vbs               # 开机隐藏后台启动脚本（展开环境变量 + WMI 防多开）
+└── macos/
+    ├── config.yaml                        # macOS CleverSwitch Hook 配置（SWITCH + CONNECT，timeout: 12）
+    ├── on_switch.sh                       # macOS HDMI 切换脚本（防抖 + 原子锁防乱序 + 失败重试 + 日志轮转）
+    ├── tv_screen_control.sh               # LG OLED 屏控脚本（短按: 关屏+锁屏↔亮屏；长按: 待机↔WOL开机）
+    ├── openlogi_bindings.example.toml     # OpenLogi 键位示例（计算器键、截屏/录屏、锁屏键控电视）
+    └── bolt_slot_tool.c                   # macOS IOKit Logi Bolt 1~6 号槽位查看与僵尸重复槽位解绑工具
 ```
 
 ---
 
-## 前置准备（Windows）
+## 一、Windows 端配置教程（设备 1 / HDMI 1）
+
+### 前置准备（Windows）
 
 1. **[Logi Options+](https://www.logitech.com/software/logi-options-plus.html)**：用于将 MX Keys S 和 MX Master 3S 合并配对到**同一个** Logi Bolt 接收器。
 2. **[CleverSwitch](https://github.com/MikalaiBarysevich/CleverSwitch)（必须 `v2.2.13` 及以上）**：监听 Easy-Switch 按键并联动鼠标、触发 Hook。
@@ -48,15 +62,11 @@ mx-lgtv-kvm/
    * LG 42C4 电视端需开启：**设置 → 常规 → 外部设备 → 电视通过手机开启（TV On With Mobile）**。
    * 在 LGTV Companion 界面中添加并完成与电视的首次配对（默认设备 ID 为 `Device1`）。
 
----
-
-## 分步配置教程
-
 ### Step 1：将键鼠的「设备1」合并到同一个 Logi Bolt 接收器
 
-单个 Logi Bolt 接收器最多可同时连接 6 台设备，**Windows 上只能插 1 个 Bolt 接收器**（详见下方「踩坑 #1」）：
+单个 Logi Bolt 接收器最多可同时连接 6 台设备，**Windows 上只能插 1 个 Bolt 接收器**（详见下方「坑 1」）：
 
-1. 拔掉 Windows 上多余的 Logi Bolt 接收器，只保留 **1 个**（拔下的那枚可以插到另一台电脑给「设备2」用）。
+1. 拔掉 Windows 上多余的 Logi Bolt 接收器，只保留 **1 个**（拔下的那枚插到 Mac 给「设备2」用）。
 2. 打开 **Logi Options+** → 点击 **添加设备** → 选择 **Logi Bolt 接收器**。
 3. 长按对应设备的「设备1」切换键 3 秒至快闪，完成配对。
 4. 确认 **MX Keys S** 和 **MX Master 3S** 的通道 1 都挂载在**同一个** Bolt 接收器下。
@@ -74,11 +84,11 @@ mx-lgtv-kvm/
 
 ### Step 3：部署 CleverSwitch 配置与切换脚本
 
-1. 将本仓库的以下两个文件复制到 `%USERPROFILE%\.config\cleverswitch\`：
+1. 将以下两个文件复制到 `%USERPROFILE%\.config\cleverswitch\`：
    * [`windows/config.yaml`](windows/config.yaml)
    * [`windows/on_switch.bat`](windows/on_switch.bat)
    > ⚠️ 配置文件后缀必须为 `.yaml`，不要写成 `.yml`。
-2. 如果你此前用过旧键盘或双接收器，建议先删除 `%USERPROFILE%\.config\cleverswitch\device_cache.json`，让 CleverSwitch 重新干净发现设备。
+2. 如果此前用过旧键盘或双接收器，建议先删除 `%USERPROFILE%\.config\cleverswitch\device_cache.json`，让 CleverSwitch 重新干净发现设备。
 
 ### Step 4：配置开机无黑框自启（防多开）
 
@@ -104,13 +114,108 @@ INFO ... Sending host change to 'MX KEYS S' -> host 2
 INFO ... Sending host change to 'MX Master 3S' -> host 2
 ```
 
-同时鼠标切到通道 2、LG 42C4 自动切到 HDMI 2，即大功告成。
+同时鼠标切到通道 2、LG 42C4 自动切到 HDMI 2，Windows 端配置完成。
 
 ---
 
-## 实测踩坑与优化总结
+## 二、macOS 端配置教程（设备 2 / HDMI 2 + OpenLogi 护屏控制）
 
-### 坑 1：Windows 同时插两个 Logi Bolt 接收器导致联动完全失效
+### 前置准备（macOS）
+
+1. **[OpenLogi](https://github.com/AprilNEA/OpenLogi)**（推荐替代臃肿的 Logi Options+）：轻量级开源 Rust 工具，支持直接管理 Logi Bolt 接收器配对、键位重映射与 `short/long` 长短按双动作，可与 CleverSwitch 和谐共存。
+   * 需在 **系统设置 → 隐私与安全性** 中为 OpenLogi 授予 **辅助功能** 与 **输入监控** 权限。
+2. **[CleverSwitch](https://github.com/MikalaiBarysevich/CleverSwitch)**：通过 Homebrew 安装并设为后台服务：
+   ```bash
+   brew install cleverswitch
+   brew services start cleverswitch
+   ```
+   * 同样需要给终端 / `cleverswitch` 授予 **输入监控（Input Monitoring）** 权限。
+3. **`lgtvremote-cli`（`lgtv` 命令）**：用于局域网控制 LG webOS 电视（切 HDMI、开关面板 `screen-off`/`screen-on`、查询 `power-status`、Wake-on-LAN 开机）：
+   ```bash
+   pipx install lgtvremote-cli
+   lgtv scan                  # 扫描局域网 LG 电视
+   lgtv add <TV_IP>           # 添加电视 IP
+   lgtv pair                  # 按电视屏幕提示输入 PIN 完成免密配对
+   lgtv enrich                # 拉取有线/无线 MAC 地址，供 Wake-on-LAN 开机使用
+   lgtv power-status          # 验证返回 {"power": "on", ..., "state": "Active"}
+   ```
+
+### Step 1：将键鼠的「设备2」合并到 Mac 端同一枚 Logi Bolt 接收器
+
+相比蓝牙直连，将 MX Keys S 和 MX Master 3S 的通道 2 统一配对到插在 Mac 上的那枚 Logi Bolt 接收器，切换更快更稳，且 CleverSwitch 与 OpenLogi 共存体验更好：
+
+1. 打开 **OpenLogi** → 点击右上角 **「+ 添加设备」** → 选择 **Bolt 接收器**（或使用免安装网页工具 [logiwebconnect.com](https://logiwebconnect.com)）。
+2. 分别长按 **MX Keys S** 与 **MX Master 3S** 的「设备2」切换键 3 秒至快闪，按提示完成配对（鼠标按左右键确认，键盘输入 6 位数字配对码并回车）。
+3. 配对完成后，到 **macOS 系统设置 → 蓝牙** 中「忽略」原有的蓝牙直连记录，避免蓝牙与 Bolt 串扰。
+4. 用 OpenLogi CLI 核对槽位状态：
+   ```bash
+   /Applications/OpenLogi.app/Contents/MacOS/openlogi list
+   ```
+   正常应看到 `MX Keys S`（如 `slot 1`）与 `MX Master 3S`（如 `slot 2`）都在同一个 `Logi Bolt Receiver (vid=046d pid=c548)` 下。
+
+### Step 2：部署 macOS CleverSwitch 配置与切换脚本
+
+1. 将以下文件复制到 `~/.config/cleverswitch/` 并赋予执行权限：
+   ```bash
+   mkdir -p ~/.config/cleverswitch
+   cp macos/config.yaml ~/.config/cleverswitch/config.yaml
+   cp macos/on_switch.sh ~/.config/cleverswitch/on_switch.sh
+   chmod +x ~/.config/cleverswitch/on_switch.sh
+   ```
+2. **刷新设备缓存并重启服务**（如果你刚从蓝牙切换到 Bolt，这一步必不可少）：
+   ```bash
+   rm -f ~/.config/cleverswitch/device_cache.json
+   brew services restart cleverswitch
+   ```
+3. 查看真实日志确认两台设备已被 Bolt 模式识别：
+   ```bash
+   tail -n 30 ~/Library/Logs/CleverSwitch/cleverswitch.log
+   ```
+   看到 `Device fully discovered: 'MX Master 3S': transport=receiver, pid=0xc548` 和 `'MX KEYS S': transport=receiver, pid=0xc548` 即成功。脚本自身执行日志位于 `~/Library/Logs/CleverSwitch/on_switch.log`（自动防抖、原子锁防乱序、失败自动重试、超 512KB 自动轮转）。
+
+### Step 3（进阶）：把右上角「锁屏键」设为 LG 42C4 护屏 + 锁屏全能键
+
+利用 OpenLogi 的 `LongPressBinding`（短按 < 500ms / 长按 ≥ 500ms）与 [`macos/tv_screen_control.sh`](macos/tv_screen_control.sh)：
+
+* **短按锁屏键**：关闭 LG 42C4 OLED 面板（`lgtv screen-off`，**不断 HDMI 信号与音频**）+ 调用 macOS 原生 `SACLockScreenImmediate()` 立即锁屏；**在锁屏状态下再次短按锁屏键**，直接触发 `lgtv screen-on` 秒亮屏幕回到密码输入界面（完全无需遥控器！）；若电视已待机则自动 Wake-on-LAN 开机。
+* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`lgtv off`，让 LG 42C4 累计满 4 小时后自动运行 **OLED 像素清理**）↔ 再次长按 Wake-on-LAN 开机。
+
+部署步骤：
+1. 复制控制脚本并验证状态探测：
+   ```bash
+   mkdir -p ~/.config/lgtvremote
+   cp macos/tv_screen_control.sh ~/.config/lgtvremote/tv_screen_control.sh
+   chmod +x ~/.config/lgtvremote/tv_screen_control.sh
+   ~/.config/lgtvremote/tv_screen_control.sh status
+   ```
+   > 若需要在后台挂机跑 **Computer Use / 屏幕截图类 GUI 自动化任务**（macOS 锁屏会屏蔽截屏与 GUI 注入），可在脚本顶部或命令里加 `LOCK_ON_SCREEN_OFF=0` 实现「仅关屏不锁屏」。
+2. 参考 [`macos/openlogi_bindings.example.toml`](macos/openlogi_bindings.example.toml)，将 `KeyCalculator`、`KeyLock`（以及可选的 `KeyScreenCapture`）段落合并进 `~/.config/openlogi/config.toml` 中你对应 MX Keys S 的设备节（替换 `YOUR_MX_KEYS_S_SERIAL` 和 `/Users/YOUR_USER`）。
+3. 重载 OpenLogi 后台服务生效：
+   ```bash
+   launchctl kickstart -k "gui/$(id -u)/org.openlogi.agent.service"
+   ```
+   > ⚠️ **注意**：`short/long` 双动作需在 `config.toml` 中维护，不要再去 OpenLogi 图形界面重选该键，否则会覆盖回单动作。
+
+### Step 4（进阶）：macOS 后台跑 AI Agent + LG 42C4 OLED 防烧屏电源设置
+
+如果你在 Mac Studio / Mac mini 上长期后台运行智能体（如 Mira / Orca 等）同时使用 LG 42C4 作为主屏，建议采用 **「主机永不睡眠，只快速关屏」** 策略：
+
+```bash
+# 主机与磁盘永不睡眠，无操作 3 分钟自动熄屏
+sudo pmset -a sleep 0 disksleep 0 displaysleep 3
+```
+
+同时配合以下 OLED 护屏习惯：
+* **macOS 端**：使用纯黑壁纸（`#000000`）、开启深色模式、自动隐藏菜单栏与程序坞（Dock），并设一个「触发角 → 将显示器置于睡眠状态」。
+* **LG 42C4 电视端**：关闭「无信号背景画廊」、开启「OLED 面板保养（屏幕移动 + 调整徽标亮度：高）」；**平时不要拔电视电源**，让电视在待机期间自动完成像素清理（Pixel Cleaning）。
+
+---
+
+## 三、实测踩坑与优化总结
+
+### Windows 端踩坑（坑 1 ～ 坑 7）
+
+#### 坑 1：Windows 同时插两个 Logi Bolt 接收器导致联动完全失效
 * **现象**：以前老款 MX Keys（Unifying `0xC52B`）+ MX Master 3S（Bolt `0xC548`）一切正常；换成 MX Keys S 后，把新送的 Bolt 接收器也插上了 Windows，结果按切换键毫无反应。
 * **原因**：两枚 Bolt 接收器 PID 都是 `0xC548`。CleverSwitch 每个 PID 只支持接管 1 个接收器，日志会报：
   ```text
@@ -118,33 +223,71 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
   ```
 * **解决**：将键鼠合并配对到**同一个** Bolt 接收器，拔掉多余接收器，删除 `device_cache.json` 后重启 CleverSwitch。
 
-### 坑 2：MX Keys S 必须使用 CleverSwitch `v2.2.13` 及以上
+#### 坑 2：MX Keys S 必须使用支持 `0x1814` 的 CleverSwitch 新版本
 * **原因**：老款 MX Keys 通过 HID++ `0x1B04` 上报切换事件，而 MX Keys S 改为通过 `0x1814` 上报（CleverSwitch [Issue #102](https://github.com/MikalaiBarysevich/CleverSwitch/issues/102)）。
-* **解决**：升级至 `v2.2.13` 及以上即可原生支持。
+* **解决**：Windows 端升级至 `v2.2.13` 及以上，macOS 端使用 Homebrew 最新版本（实测 `v2.1.6+` 通过 Bolt 接收器已可正常捕获 MX Keys S 切换事件）。
 
-### 坑 3：`LGTVcli.exe` 失败时退出码依然是 `0`
+#### 坑 3：`LGTVcli.exe` 失败时退出码依然是 `0`
 * **现象**：实测即使传入不存在的设备名或电视返回报错，`LGTVcli.exe` 的 `%ERRORLEVEL%` 依然是 `0`，直接用 `if errorlevel 1` 永远检测不到失败。
 * **解决**：[`windows/on_switch.bat`](windows/on_switch.bat) 将输出写入临时文件，通过 `findstr /C:"\"returnValue\":true"` 校验电视返回的 JSON，未命中时自动等待 1 秒重试一次；若仍失败，才将时间戳与原始报错记录到同目录 `on_switch_error.log`，并返回退出码 `1` 让 CleverSwitch 日志同步告警。
 
-### 坑 4：后台 Hook 中不能用 `timeout /t 1` 做重试等待
+#### 坑 4：后台 Hook 中不能用 `timeout /t 1` 做重试等待
 * **原因**：CleverSwitch 后台异步调用 Hook 时没有交互式标准输入，Windows 自带的 `timeout` 命令会直接报错 `ERROR: Input redirection is not supported` 并跳过等待。
 * **解决**：改用 `ping -n 2 127.0.0.1 >nul` 稳定延时 1 秒，不依赖交互终端。
 
-### 坑 5：不要在 `.bat` 中覆盖 `%TMP%` 变量，也无需 `chcp 65001`
+#### 坑 5：不要在 `.bat` 中覆盖 `%TMP%` 变量，也无需 `chcp 65001`
 * 临时输出路径使用独立变量名（如 `OUTFILE`），避免覆盖系统 `%TMP%` 影响子进程。
 * 脚本参数均为纯 ASCII，省略 `chcp 65001` 可减少一次 `chcp.exe` 子进程开销。
 * CleverSwitch 由 `run_cleverswitch.vbs` 以隐藏窗口启动，`on_switch.bat` 与 `LGTVcli.exe` 会继承其隐藏控制台，**不会闪黑框**。
 
-### 坑 6：开机自启脚本展开环境变量 + 防多开
+#### 坑 6：开机自启脚本展开环境变量 + 防多开
 * 原始简单的 VBS 启动脚本直接拼接 `%localappdata%` 且不检查重复进程，在非标准调用环境下可能找不到路径或起多个实例争抢 HID 句柄。
 * [`windows/run_cleverswitch.vbs`](windows/run_cleverswitch.vbs) 通过 `ExpandEnvironmentStrings` 显式展开路径、校验文件存在，并用 WMI 检查 `cleverswitch.exe` 是否已在运行。
 
-### 坑 7：Hook 类型只绑定 `SWITCH`，不要绑定 `CONNECT`
-* 罗技无线键鼠闲置数分钟后会自动休眠断连，唤醒时频繁触发 `CONNECT`。若把切 HDMI 绑到 `CONNECT`，你在另一台设备办公或看电视时会被误抢切回 Windows。
+#### 坑 7：关于 Hook 绑定 `SWITCH` 还是 `[SWITCH, CONNECT]` 的取舍
+* 罗技无线键鼠闲置数分钟后可能休眠断连，唤醒时触发 `CONNECT`。
+* **双端常开场景**（推荐 Windows 端仅 `SWITCH`）：由各自切出端发指令，不会在看其他信号源时被唤醒抢画面。
+* **单端关机也能切回场景**（[`macos/config.yaml`](macos/config.yaml) 默认 `[SWITCH, CONNECT]` + [`macos/on_switch.sh`](macos/on_switch.sh) 2 秒防抖）：当 Windows 关机后从设备 1 切回 Mac，Mac 端仍可自动切回 HDMI 2；若你经常在 Mac 连着键盘的同时用电视看 HDMI 3/4，可把 `macos/config.yaml` 的 `CONNECT` 去掉，仅保留 `SWITCH`。
+
+---
+
+### macOS 端踩坑（坑 8 ～ 坑 13）
+
+#### 坑 8：从蓝牙切换到 Bolt 后 CleverSwitch 仍滞留旧缓存
+* **现象**：键鼠改走 Bolt 接收器后，`~/.config/cleverswitch/device_cache.json` 中依然记录旧的 `slot: 255`（蓝牙）甚至已淘汰的旧款键盘，导致每次切换白发多余指令或联动不稳。
+* **解决**：删除 `~/.config/cleverswitch/device_cache.json` 并执行 `brew services restart cleverswitch`，让它重新发现 Bolt 下的真实槽位。
+
+#### 坑 9：重复添加 Bolt 设备一路跳到槽位 3 / 4，且界面里看不到旧槽位
+* **原因**：重复配对同一台键盘时，旧槽位仍残留在接收器硬件里；OpenLogi 的去重逻辑（`duplicate Bolt pairing identity — keeping online slot`）会隐藏离线重复槽位，导致界面看不到也删不掉，再次配对只能继续顺延到下一个空槽位。
+* **解决**：编译并运行仓库附带的 [`macos/bolt_slot_tool.c`](macos/bolt_slot_tool.c) 查看 1～6 号全部硬件槽位，按槽位号解绑僵尸记录，再重启 OpenLogi 后台服务并重新配对即可干净回到槽位 1：
+  ```bash
+  clang -O2 macos/bolt_slot_tool.c -framework IOKit -framework CoreFoundation -o macos/bolt_slot_tool
+  ./macos/bolt_slot_tool              # 查看 1~6 号槽位真实占用
+  ./macos/bolt_slot_tool unpair 3     # 解绑指定冗余槽位
+  launchctl kickstart -k "gui/$(id -u)/org.openlogi.agent.service"
+  ```
+
+#### 坑 10：为什么 macOS 锁屏后，短按锁屏键依然能唤醒 LG 电视？
+* macOS 锁屏时会开启 **安全输入（Secure Event Input）**，普通系统级键盘钩子（`CGEventTap`）会被系统暂停；
+* 但 OpenLogi 接管 `KeyLock`（`0x006f`）走的是 **Logi Bolt 接收器底层 HID++ `0x1B04` Divert 通道**，直接由后台持续运行的 `openlogi-agent` 读取并执行 `RunShellCommand`，因此**实测在 macOS 锁屏 + 关屏状态下再次短按锁屏键仍可直接点亮屏幕**，并停留在密码解锁界面。
+* 锁屏动作直接调用 macOS 原生 `login.framework` 的 `SACLockScreenImmediate()`，比模拟 `Ctrl+Cmd+Q` 快捷键更稳、无焦点依赖。
+
+#### 坑 11：LG Quick Start+ 待机下 `lgtv power` 可能误判而无法 WOL 开机
+* **原因**：LG OLED 开启 Quick Start+ 后，电视待机期间 WebSocket 端口有时仍接受连接，`lgtv power` 会误以为电视还开着而再发一次 `turnOff`。
+* **解决**：[`macos/tv_screen_control.sh`](macos/tv_screen_control.sh) 统一先调 `lgtv power-status` 读取 `getPowerState` 真实状态（精准区分 `Active` / `Screen Off` / `Standby` / `off`），再决定发 `screen-off`、`screen-on`、`off` 或 `on`（Wake-on-LAN）。
+
+#### 坑 12：OpenLogi 中 MX Keys S 计算器键设「原生功能」在 macOS 毫无反应
+* **原因**：选择「原生功能」时键盘发送标准 HID Consumer 键值 `AL Calculator`，Windows 原生响应但 **macOS 原生会直接忽略**。
+* **解决**：在 OpenLogi 中将该键改绑为 **打开应用 → `/System/Applications/Calculator.app`**（或 `RunShellCommand` 执行 `open -a Calculator`）。
+
+#### 坑 13：CleverSwitch 默认 Hook 超时（5s）小于 `lgtv` WebSocket 超时（10s），且日志位置不同
+* **超时**：`cleverswitch` 默认 5 秒强制杀掉 Hook；电视刚唤醒或 Wi-Fi 抖动时 `lgtv` 可能超过 5 秒，需在 `config.yaml` 中将 `timeout` 设为 `12`。
+* **日志路径**：macOS 上 Homebrew plist 指向的 `/opt/homebrew/var/log/cleverswitch.log` 通常为空，真实主日志在 `~/Library/Logs/CleverSwitch/cleverswitch.log`；切换脚本与屏控脚本日志分别在同目录的 `on_switch.log` 与 `tv_screen_control.log`。
 
 ---
 
 ## 备选与进阶
 
-* **使用 Python `lgtv` CLI 替代 LGTV Companion**：如果你更习惯使用 `lgtvremote`（`lgtv.exe`），可将 [`windows/on_switch_lgtv.bat`](windows/on_switch_lgtv.bat) 重命名为 `on_switch.bat` 使用（脚本直接调用 `PATH` 中的 `lgtv`，不硬编码 Python 版本目录）。
-* **免按键边缘切换（Edge Switch）**：CleverSwitch `v2.2.13` 原生支持在 `config.yaml` 中开启 `edge_switch`（按住修饰键将鼠标推到屏幕边缘触发切换，并同样会触发 `on_switch.bat`），可按需参考官方 `config.example.yaml` 启用。
+* **Windows 使用 Python `lgtv` CLI 替代 LGTV Companion**：如果你更习惯使用 `lgtvremote`（`lgtv.exe`），可将 [`windows/on_switch_lgtv.bat`](windows/on_switch_lgtv.bat) 重命名为 `on_switch.bat` 使用（脚本直接调用 `PATH` 中的 `lgtv`，不硬编码 Python 版本目录）。
+* **macOS 截屏键绑定 Snapzy 区域截屏 + 长按录屏**：OpenLogi 图形界面不支持按键录制 `Shift + 数字键`，可直接在自定义快捷键输入框手动键入 `Cmd+Shift+4`，或在 `config.toml` 中参考 [`macos/openlogi_bindings.example.toml`](macos/openlogi_bindings.example.toml) 配置 `short`（`Cmd+Shift+4`）+ `long`（`Cmd+Shift+5`）实现短按截屏、长按录屏。
+* **免按键边缘切换（Edge Switch）**：CleverSwitch `v2.2.13+` 原生支持在 `config.yaml` 中开启 `edge_switch`（按住修饰键将鼠标推到屏幕边缘触发切换，并同样会触发 Hook 脚本），可按需参考官方 `config.example.yaml` 启用。

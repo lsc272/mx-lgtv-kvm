@@ -1,0 +1,10 @@
+hooks:
+  monitorFollowsKeyboard:
+    path: '~/.config/cleverswitch/on_switch.sh'
+    # SWITCH: 在 Mac 上按 Easy-Switch 1 切去 Windows 时，自动将 LG 电视切到 HDMI 1
+    # CONNECT: 从 Windows 切回 Mac（键盘重连 Bolt）时，即使 Windows 关机也能由 Mac 自动切回 HDMI 2
+    # 注意：如果你经常在 Mac 连接键鼠的同时看电视 HDMI 3/4，可删掉 CONNECT 仅保留 SWITCH，避免休眠唤醒抢画面
+    type:
+      - SWITCH
+      - CONNECT
+    timeout: 12
