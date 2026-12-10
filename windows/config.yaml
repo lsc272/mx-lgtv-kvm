@@ -1,5 +1,9 @@
+# Keep this file pure ASCII on Windows (CleverSwitch 2.2.13 opens config.yaml with OS default encoding)
 hooks:
   monitorFollowsKeyboard:
-    path: '~/.config/cleverswitch/on_switch.bat'
+    # Native WinHTTP single-WebSocket HDMI switch (~150-190ms, reads CLEVERSWITCH_TARGET_HOST)
+    # Zero-cmd alternative: path: '~/.config/lgtvremote/tv_screen_control.exe'
+    # Batch fallback:       path: '~/.config/cleverswitch/on_switch.bat'
+    command: '%USERPROFILE%\.config\lgtvremote\tv_screen_control.exe switch'
     type: SWITCH
     timeout: 10

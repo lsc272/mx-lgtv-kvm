@@ -17,17 +17,17 @@ flowchart LR
     A["MX Keys S<br/>按 Easy-Switch 1 / 2"] --> B["单机单枚 Logi Bolt 接收器<br/>(VID 046D / PID C548)"]
     B --> C["CleverSwitch<br/>HID++ 0x1814 监听"]
     C --> D["HID++ CHANGE_HOST<br/>同步切换 MX Master 3S"]
-    C --> E1["Windows Hook<br/>on_switch.bat -> LGTVcli.exe (~160ms)"]
+    C --> E1["Windows Hook<br/>tv_screen_control.exe switch (原生 WinHTTP WSS ~175ms)"]
     C --> E2["macOS Hook<br/>on_switch.sh -> lgtv CLI (防抖+防乱序+重试)"]
     E1 --> G["LG OLED 42C4<br/>切换 HDMI 1 (Win) / HDMI 2 (Mac)"]
     E2 --> G
-    K1["Windows 锁屏键 (KeyLock)<br/>OpenLogi HID++ Divert"] --> T1["tv_screen_control.exe (原生 C# ~0.4s)<br/>短按: 关屏+锁屏/亮屏+唤醒显示信号<br/>长按: 真待机/WOL开机"]
+    K1["Windows 锁屏键 (KeyLock)<br/>OpenLogi HID++ Divert"] --> T1["tv_screen_control.exe (原生 WinHTTP 单连接 ~150ms)<br/>短按: 关屏+锁屏/亮屏+唤醒显示信号<br/>长按: 真待机+锁屏/WOL开机"]
     K2["macOS 锁屏键 (KeyLock)<br/>OpenLogi HID++ Divert"] --> T2["tv_screen_control.sh (单连接 ~0.2s)<br/>短按: 关屏+锁屏/亮屏+唤醒显示信号<br/>长按: 真待机+锁屏/WOL开机"]
     T1 --> G
     T2 --> G
 ```
 
-* **在 Windows（设备 1）按「设备2」**：Windows 端 CleverSwitch 把键盘和鼠标同时切到通道 2，并触发 `on_switch.bat` 将 LG 42C4 切到 **HDMI 2**。
+* **在 Windows（设备 1）按「设备2」**：Windows 端 CleverSwitch 把键盘和鼠标同时切到通道 2，并触发 `tv_screen_control.exe switch` 通过原生 WinHTTP WebSocket 将 LG 42C4 切到 **HDMI 2**。
 * **在 macOS（设备 2）按「设备1」**：macOS 端 CleverSwitch 把键盘和鼠标同时切到通道 1，并触发 `on_switch.sh` 将 LG 42C4 切到 **HDMI 1**。
 * **Windows 关机/休眠时切回 macOS**：若 macOS 端启用了 `SWITCH + CONNECT`，键盘切回 Mac 重连 Bolt 时可由 Mac 端直接拉回 **HDMI 2**，不依赖 Windows 端在线。
 
@@ -39,13 +39,13 @@ flowchart LR
 mx-lgtv-kvm/
 ├── README.md                              # 本指南（Windows + macOS 完整步骤 + 踩坑清单）
 ├── windows/
-│   ├── config.yaml                        # Windows CleverSwitch Hook 配置（含 timeout: 10）
-│   ├── on_switch.bat                      # 推荐：原生 LGTVcli.exe 切换 + JSON 校验 + 自动重试 + 错误日志
-│   ├── on_switch_lgtv.bat                 # 备选：使用 Python lgtv CLI (lgtvremote) 切换 HDMI
-│   ├── run_cleverswitch.vbs               # 开机隐藏后台启动脚本（展开环境变量 + WMI 防多开）
-│   ├── tv_screen_control.cs               # Windows 原生 C# 屏控源码（零依赖 csc.exe 编译，~0.4s 响应）
+│   ├── config.yaml                        # Windows CleverSwitch Hook 配置（指向 tv_screen_control.exe switch，纯 ASCII，timeout: 10）
+│   ├── tv_screen_control.cs               # Windows 原生 WinHTTP 单连接 WSS/SSAP 控屏与切 HDMI 源码（~116-189ms，零外部依赖）
 │   ├── build_tv_screen_control.bat        # 一键调用系统自带 csc.exe 编译 tv_screen_control.exe 并自测
-│   └── openlogi_bindings.example.toml     # Windows OpenLogi 锁屏键长短按配置示例（含小写序列号与无引号说明）
+│   ├── openlogi_bindings.example.toml     # Windows OpenLogi 锁屏键长短按配置示例（含小写序列号与无引号说明）
+│   ├── on_switch.bat                      # 备选：使用 LGTVcli.exe 批处理切 HDMI（JSON 校验 + 自动重试 + 错误日志）
+│   ├── on_switch_lgtv.bat                 # 备选：使用 Python lgtv CLI (lgtvremote) 切换 HDMI
+│   └── run_cleverswitch.vbs               # 开机隐藏后台启动脚本（展开环境变量 + WMI 防多开）
 └── macos/
     ├── config.yaml                        # macOS CleverSwitch Hook 配置（SWITCH + CONNECT，timeout: 12）
     ├── on_switch.sh                       # macOS HDMI 切换脚本（防抖 + 原子锁防乱序 + 失败重试 + 日志轮转）
@@ -63,9 +63,9 @@ mx-lgtv-kvm/
 1. **[OpenLogi](https://github.com/AprilNEA/OpenLogi)（推荐，`v0.9.0+` Windows x64 MSI）** 或 [Logi Options+](https://www.logitech.com/software/logi-options-plus.html)：用于管理 Logi Bolt 配对；若想实现下方 Step 6 的**锁屏键关屏+锁屏与锁屏下唤醒**，需使用 **OpenLogi** 并卸载/停用 Logi Options+（二者不能同时运行）。
 2. **[CleverSwitch](https://github.com/MikalaiBarysevich/CleverSwitch)（必须 `v2.2.13` 及以上）**：监听 Easy-Switch 按键并联动鼠标、触发 Hook。
    * 安装路径默认：`%LOCALAPPDATA%\Programs\CleverSwitch\cleverswitch.exe`
-3. **[LGTV Companion](https://github.com/JPersson77/LGTVCompanion)**（推荐）：原生 C++ 电视控制工具，附带 `LGTVcli.exe`，不依赖 Python 环境，单次指令响应仅约 `160ms`。
-   * LG 42C4 电视端需开启：**设置 → 常规 → 外部设备 → 电视通过手机开启（TV On With Mobile）**。
-   * 在 LGTV Companion 界面中添加并完成与电视的首次配对（默认设备 ID 为 `Device1`）。
+3. **LG 电视首次配对凭证（二选一，或双存自动互补）**：
+   * LG 42C4 电视端先开启：**设置 → 常规 → 外部设备 → 电视通过手机开启（TV On With Mobile）**。
+   * 使用 **[LGTV Companion](https://github.com/JPersson77/LGTVCompanion)**（写入 `C:\ProgramData\LGTV Companion\config.json`）或 **`lgtvremote-cli`**（写入 `%USERPROFILE%\.config\lgtvremote\devices.json`，运行 `lgtv enrich` 可同时获取有线 + Wi-Fi 双 MAC）完成首次免密配对；编译后的 `tv_screen_control.exe` 会直接通过 Windows 原生 `winhttp.dll` 复用这些凭证走单连接 WSS/SSAP，运行时**不再启动任何外部子进程**。
 
 ### Step 1：将键鼠的「设备1」合并到同一个 Logi Bolt 接收器
 
@@ -76,23 +76,26 @@ mx-lgtv-kvm/
 3. 长按对应设备的「设备1」切换键 3 秒至快闪，完成配对。
 4. 确认 **MX Keys S** 和 **MX Master 3S** 的通道 1 都挂载在**同一个** Bolt 接收器下。
 
-### Step 2：验证 `LGTVcli.exe` 连通性
+### Step 2：一键编译原生 `tv_screen_control.exe` 并验证连通性
 
-打开终端运行只读测试（不会切换屏幕）：
+只需 Windows 自带 `.NET Framework 4.0` 的 `csc.exe`（零外部依赖，编译产物仅约 37 KB）：
 
 ```cmd
-"C:\Program Files\LGTV Companion\LGTVcli.exe" -request audio/getStatus Device1
+windows\build_tv_screen_control.bat
 ```
 
-如果返回包含 `"returnValue":true` 的 JSON，说明配对与局域网控制正常。
-*(如果你的设备名不是 `Device1`，请同步修改 `on_switch.bat` 中的 `Device1`。)*
+脚本会自动编译并部署到 `%USERPROFILE%\.config\lgtvremote\tv_screen_control.exe`，随即执行一次只读 `status` 测试：
 
-### Step 3：部署 CleverSwitch 配置与切换脚本
+```text
+power=on state=active elapsed=147ms ip=192.168.x.x macs=... raw={"type":"response","id":"req_1","payload":{"state":"Active","returnValue":true}}
+```
 
-1. 将以下两个文件复制到 `%USERPROFILE%\.config\cleverswitch\`：
-   * [`windows/config.yaml`](windows/config.yaml)
-   * [`windows/on_switch.bat`](windows/on_switch.bat)
-   > ⚠️ 配置文件后缀必须为 `.yaml`，不要写成 `.yml`。
+同时支持手动测试切 HDMI：`%USERPROFILE%\.config\lgtvremote\tv_screen_control.exe switch 1`（或 `2`）。
+
+### Step 3：部署 CleverSwitch 配置
+
+1. 将 [`windows/config.yaml`](windows/config.yaml) 复制到 `%USERPROFILE%\.config\cleverswitch\config.yaml`（默认直接调用 `%USERPROFILE%\.config\lgtvremote\tv_screen_control.exe switch`，自动读取 `CLEVERSWITCH_TARGET_HOST` 环境变量，内置 1 次失败重试与毫秒级耗时日志；如需回退批处理方案也可改指 [`windows/on_switch.bat`](windows/on_switch.bat)）。
+   > ⚠️ 配置文件后缀必须为 `.yaml`（不要写成 `.yml`），且在中文 Windows 下**文件内不能含任何非 ASCII / 中文字符**（详见下方「坑 12」）。
 2. 如果此前用过旧键盘或双接收器，建议先删除 `%USERPROFILE%\.config\cleverswitch\device_cache.json`，让 CleverSwitch 重新干净发现设备。
 
 ### Step 4：配置开机无黑框自启（防多开）
@@ -123,19 +126,15 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
 
 ### Step 6（进阶）：用 OpenLogi 把右上角「锁屏键」设为 LG 42C4 护屏 + 锁屏全能键
 
-和 macOS 端一致，利用 Windows 版 **OpenLogi（v0.9.0+）** 的 HID++ `0x1B04` 底层 Divert 接管 `KeyLock`（`0x006F`）长短按双动作，配合零依赖编译的原生 10 KB [`windows/tv_screen_control.cs`](windows/tv_screen_control.cs)：
+和 macOS 端一致，利用 Windows 版 **OpenLogi（v0.9.0+）** 的 HID++ `0x1B04` 底层 Divert 接管 `KeyLock`（`0x006F`）长短按双动作，直接调用 Step 2 编译好的原生单连接 WSS/SSAP 工具 `tv_screen_control.exe`：
 
-* **短按锁屏键（< 0.5s）**：调用 `LGTVcli.exe -screenOff` 关闭 LG 42C4 OLED 面板（**不断 HDMI 信号与音频**）+ 直接 Win32 `LockWorkStation()` 锁屏；**在 Windows 锁屏 + 黑屏状态下再次短按锁屏键**，由于 OpenLogi 走 Bolt 接收器底层 Vendor HID++ 通道（不受锁屏 Secure Desktop 拦截），仍可直接触发 `-screenOn` 并通过 `SetThreadExecutionState(ES_DISPLAY_REQUIRED)` 同步唤醒 Windows 显卡输出信号，约 **0.4 秒** 回到解锁界面；若电视已待机则自动调用免管理员原生 UDP 广播 Wake-on-LAN 开机。
-* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`-powerOff`，触发 LG 42C4 累计满 4 小时自动运行 **OLED 像素清理**）+ 同步 Windows 锁屏 ↔ 再次短按或长按锁屏键，通过免管理员原生 UDP 广播 Wake-on-LAN 开机并唤醒显示信号。
+* **短按锁屏键（< 0.5s）**：在**同一条 WinHTTP TLS/WebSocket 连接**内连续完成 `getPowerState` → `turnOffScreen`（兼容旧固件自动回退 `energySaving=screen_off`，**不断 HDMI 信号与音频**）+ 直接 Win32 `LockWorkStation()` 锁屏；**在 Windows 锁屏 + 黑屏状态下再次短按锁屏键**，由于 OpenLogi 走 Bolt 接收器底层 Vendor HID++ 通道（不受锁屏 Secure Desktop 拦截），仍可直接触发 `turnOnScreen` 并通过 `SetThreadExecutionState(ES_DISPLAY_REQUIRED)` 同步唤醒 Windows 显卡输出信号（全流程实测 **~150–180 ms**）；若电视已待机则自动调用免管理员原生 UDP 广播 Wake-on-LAN 开机。
+* **长按锁屏键（≥ 0.5s）**：在同连接内发送 `ssap://system/turnOff` 真正待机关机（触发 LG 42C4 累计满 4 小时自动运行 **OLED 像素清理**）+ 同步 Windows 锁屏 ↔ 再次短按或长按锁屏键，通过免管理员原生 UDP 广播 Wake-on-LAN 开机并唤醒显示信号。
 
 部署步骤：
 1. **卸载或停用 Logi Options+**（OpenLogi 与 Logi Options+ 不能同时运行，否则会争抢 Bolt 接收器控制权；可在「Windows 设置 → 应用」卸载，或用管理员终端停用并禁用 `OptionsPlusUpdaterService`）。
 2. **安装 OpenLogi Windows 版**：下载并安装官方 `OpenLogi-v0.9.0-windows-x86_64.msi`（当前用户级安装至 `%LOCALAPPDATA%\Programs\OpenLogi\`，无需管理员权限；后台 `openlogi-agent.exe` 会自动在 `HKCU\...\Run\OpenLogiAgent` 注册开机自启）。
-3. **一键编译原生 `tv_screen_control.exe`**（仅用 Windows 自带 `.NET Framework` 的 `csc.exe`，无需安装任何开发环境）：
-   ```cmd
-   windows\build_tv_screen_control.bat
-   ```
-   编译产物会输出到 `%USERPROFILE%\.config\lgtvremote\tv_screen_control.exe`，并自动执行一次 `status` 验证输出 `power=on state=active`。
+3. **确认 `tv_screen_control.exe` 已就绪**（若 Step 2 已跑过 `windows\build_tv_screen_control.bat` 可跳过）。
    > 若需要在后台挂机跑 **GUI 自动化 / 截屏类任务**，可在命令末尾加 `--no-lock` 或设置环境变量 `LOCK_ON_SCREEN_OFF=0` 实现「仅关屏不锁屏」。
 4. **配置 `KeyLock` 长短按双动作**：先启动一次 OpenLogi 生成初始 `%USERPROFILE%\.config\openlogi\config.toml`，然后参考 [`windows/openlogi_bindings.example.toml`](windows/openlogi_bindings.example.toml) 将 `[devices."serial:<全小写序列号>".bindings.KeyLock]` 段落合并进去（**序列号必须全小写、命令中不要带双引号**，详见下方「坑 8」「坑 9」）。
 5. **重启 `openlogi-agent.exe` 并核对日志**：
@@ -143,7 +142,7 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
    ```text
    INFO openlogi_device::session::keyboard: keyboard key capture active index=1 keys=1 grid_keys=0 wake_rearm=true
    ```
-   屏控脚本执行日志位于 `%LOCALAPPDATA%\CleverSwitch\Logs\tv_screen_control.log`（内置命名 `Mutex` 防连按并发、失败自动重试、超 512KB 自动轮转）。
+   屏控与切 HDMI 日志统一位于 `%LOCALAPPDATA%\CleverSwitch\Logs\tv_screen_control.log`（带毫秒耗时记录、命名 `Mutex` 防连按并发、超 512KB 自动轮转）。
    > ⚠️ **注意**：和 macOS 端一样，`short/long` 双动作需在 `config.toml` 中维护，不要再去 OpenLogi 图形界面重选锁屏键，否则会覆盖回单动作。
 
 ---
@@ -243,7 +242,7 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 
 ## 三、实测踩坑与优化总结
 
-### Windows 端踩坑（坑 1 ～ 坑 11）
+### Windows 端踩坑（坑 1 ～ 坑 12）
 
 #### 坑 1：Windows 同时插两个 Logi Bolt 接收器导致联动完全失效
 * **现象**：以前老款 MX Keys（Unifying `0xC52B`）+ MX Master 3S（Bolt `0xC548`）一切正常；换成 MX Keys S 后，把新送的 Bolt 接收器也插上了 Windows，结果按切换键毫无反应。
@@ -289,24 +288,38 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 * **原因**：OpenLogi `v0.9.0` 的 Windows 实现调用了 Rust 的 `Command::new("cmd").args(["/C", cmd])`（后续 `master` 才改成 `raw_arg`），会把 `cmd` 中所有 `"` 转义为 `\"`，导致传给 `powershell.exe -File` 的路径非法直接崩出 `-196608`（`0xfffd0000`）。
 * **解决**：在 `config.toml` 的 `RunShellCommand` 中直接写**不含任何双引号**的无空格路径，如 `'C:\Users\YOUR_USER\.config\lgtvremote\tv_screen_control.exe screen'`（若用户名含空格，可把 `.exe` 放到 `C:\Tools\` 等无空格目录）。
 
-#### 坑 10：为什么用原生 C# `.exe` 替代 PowerShell / Python（延迟从 ~1.4s 压到 ~0.4s，且防唤醒无信号）
-* **延迟实测**：在 Windows 上，PowerShell 5.1 冷启动约 **1,150 ms**、Python 3.14 冷启动约 **1,198 ms**，叠加 2 次 `LGTVcli.exe`（每次约 **131 ms**）会让整次按键延迟高达 ~1.4 秒；改用 Windows 自带 `csc.exe` 编译的 10 KB 原生 [`windows/tv_screen_control.cs`](windows/tv_screen_control.cs)（冷启动仅 **~25 ms**）后，单次查询降到 **~285 ms**，完整关屏/亮屏总耗时压到 **~0.4 秒**。
-* **防锁屏 1 分钟后唤醒无信号**：Windows 锁屏界面默认闲置 1 分钟会关闭显卡显示器输出信号；如果在唤醒时只给电视发 `-screenOn` / `-powerOn`，LG 42C4 亮屏后可能显示「无信号」。`tv_screen_control.exe` 在唤醒分支中直接 P/Invoke 调用 `kernel32.dll!SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)`（在锁屏会话中依然有效），亮屏同时立刻拉起显卡输出。
+#### 坑 10：Windows 屏控延迟演进实测（从 ~1.4s 压到 ~150ms，且防唤醒无信号）
+* **四代方案同机实测耗时对比（LG 42C4 Wi-Fi）**：
+  | 方案 | 实测耗时 | 瓶颈说明 |
+  | --- | --- | --- |
+  | PowerShell + 2× `LGTVcli.exe` | ~1,450 ms | PowerShell 5.1 冷启动 ~1,150 ms（Python 3.14 亦需 ~1,198 ms） |
+  | C# `.exe` + 2× `LGTVcli.exe` | ~420–480 ms | 需启动 2 次外部子进程并做 2 次 TLS/SSAP 握手 |
+  | C# + `.NET TcpClient + SslStream` 单连接 | ~269–337 ms | .NET 4.0 首次碰 `System.Net` 解析 `machine.config` 吃掉 ~115 ms，且 `RegexOptions.Compiled` 动态编译额外吃 ~130 ms |
+  | **C# + 原生 `winhttp.dll` 单连接 + 零 `Regex`（当前版）** | **`status` 116–161 ms / `switch` 175–189 ms / 屏控 ~150–180 ms** | 绕过 `.NET System.Net` 与 `Regex`，常态路径零外部进程；同连接第二条 SSAP 指令仅 +8–10 ms；WOL 隔离在独立类中仅关机时才按需加载 |
+* **防锁屏 1 分钟后唤醒无信号**：Windows 锁屏界面默认闲置 1 分钟会关闭显卡显示器输出信号；如果在唤醒时只给电视发 `turnOnScreen` / WOL，LG 42C4 亮屏后可能显示「无信号」。`tv_screen_control.exe` 在唤醒分支中直接 P/Invoke 调用 `kernel32.dll!SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)`（在锁屏会话中依然有效），亮屏同时立刻拉起显卡输出。
 
 #### 坑 11：Windows 普通用户下 `LGTVcli.exe -powerOn` 无法 WOL 唤醒电视且卡死 40 秒
 * **现象**：长按锁屏键将 LG 42C4 真正待机关机后，再按锁屏键无法唤醒，且日志里持续出现 `[SKIP] reason=busy` 长达 40 秒。
 * **原因**：`LGTV Companion` 默认配置 `"WOL": 4`（`WOL_TYPE_AUTO`），`LGTVcli.exe` 在发送单播 WOL 前会调用 `CreateIpNetEntry2` 写临时 ARP 表——这需要**管理员权限**。在 OpenLogi 启动的普通用户进程中该调用静默失败，魔术包发不出去，且 `LGTVcli.exe` 会空等到 `PowerOnTimeOut`（40 秒）才退出；同时 `LGTV Companion` 通常只存了 Wi-Fi MAC，漏了有线 MAC。
-* **解决**：最新版 [`windows/tv_screen_control.cs`](windows/tv_screen_control.cs) 不再依赖 `LGTVcli.exe -powerOn`，而是先做 1.2 秒 TCP 3001 快检，确认待机/关机后自动汇总 `LGTV Companion` 与 `lgtvremote` 中的**全部 MAC（有线 + Wi-Fi）**，绑定到电视所在子网的本地网卡，免管理员权限向子网广播、全局广播及电视 IP 的 9/7 端口连续发 3 轮 UDP 魔术包（约 0.75 秒完成并释放锁），实测秒级 WOL 唤醒。
+* **解决**：最新版 [`windows/tv_screen_control.cs`](windows/tv_screen_control.cs) 使用 WinHTTP 1.1 秒连接超时快速判定离线/待机，然后通过独立的 `WolSender` 自动汇总 `LGTV Companion` 与 `lgtvremote` 中的**全部 MAC（有线 + Wi-Fi）**，绑定到电视所在子网的本地网卡，免管理员权限向子网广播、全局广播及电视 IP 的 9/7 端口连发 3 轮共 36 个 UDP 魔术包（实测 **666 ms** 发完即释放锁），秒级 WOL 唤醒。
+
+#### 坑 12：CleverSwitch `v2.2.13` 在中文 Windows 上读取含中文注释的 `config.yaml` 会崩溃
+* **现象**：修改 `%USERPROFILE%\.config\cleverswitch\config.yaml` 写入 UTF-8 中文注释后，CleverSwitch 启动瞬间退出，前台运行报错：
+  ```text
+  UnicodeDecodeError: 'gbk' codec can't decode byte ... in position ...: illegal multibyte sequence
+  ```
+* **原因**：CleverSwitch `v2.2.13` 加载 `config.yaml` 时未显式指定 `encoding="utf-8"`，在中文 Windows 上默认用 `GBK` 解码。
+* **解决**：Windows 端 [`windows/config.yaml`](windows/config.yaml) 保持**纯 ASCII（仅使用英文注释）**即可。
 
 ---
 
-### macOS 端踩坑（坑 12 ～ 坑 18）
+### macOS 端踩坑（坑 13 ～ 坑 19）
 
-#### 坑 12：从蓝牙切换到 Bolt 后 CleverSwitch 仍滞留旧缓存
+#### 坑 13：从蓝牙切换到 Bolt 后 CleverSwitch 仍滞留旧缓存
 * **现象**：键鼠改走 Bolt 接收器后，`~/.config/cleverswitch/device_cache.json` 中依然记录旧的 `slot: 255`（蓝牙）甚至已淘汰的旧款键盘，导致每次切换白发多余指令或联动不稳。
 * **解决**：删除 `~/.config/cleverswitch/device_cache.json` 并执行 `brew services restart cleverswitch`，让它重新发现 Bolt 下的真实槽位。
 
-#### 坑 13：重复添加 Bolt 设备一路跳到槽位 3 / 4，且界面里看不到旧槽位
+#### 坑 14：重复添加 Bolt 设备一路跳到槽位 3 / 4，且界面里看不到旧槽位
 * **原因**：重复配对同一台键盘时，旧槽位仍残留在接收器硬件里；OpenLogi 的去重逻辑（`duplicate Bolt pairing identity — keeping online slot`）会隐藏离线重复槽位，导致界面看不到也删不掉，再次配对只能继续顺延到下一个空槽位。
 * **解决**：编译并运行仓库附带的 [`macos/bolt_slot_tool.c`](macos/bolt_slot_tool.c) 查看 1～6 号全部硬件槽位，按槽位号解绑僵尸记录，再重启 OpenLogi 后台服务并重新配对即可干净回到槽位 1：
   ```bash
@@ -316,24 +329,24 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
   launchctl kickstart -k "gui/$(id -u)/org.openlogi.agent.service"
   ```
 
-#### 坑 14：为什么锁屏后，短按锁屏键依然能唤醒 LG 电视？（macOS 与 Windows 共通）
+#### 坑 15：为什么锁屏后，短按锁屏键依然能唤醒 LG 电视？（macOS 与 Windows 共通）
 * macOS 锁屏时会开启 **安全输入（Secure Event Input）**，普通系统级键盘钩子（`CGEventTap`）会被系统暂停；
 * 但 OpenLogi 接管 `KeyLock`（`0x006f`）走的是 **Logi Bolt 接收器底层 HID++ `0x1B04` Divert 通道**，直接由后台持续运行的 `openlogi-agent` 读取并执行 `RunShellCommand`，因此**实测在 macOS 锁屏 + 关屏状态下再次短按锁屏键仍可直接点亮屏幕**，并停留在密码解锁界面。
 * 锁屏动作直接调用 macOS 原生 `login.framework` 的 `SACLockScreenImmediate()`，比模拟 `Ctrl+Cmd+Q` 快捷键更稳、无焦点依赖。
 
-#### 坑 15：LG Quick Start+ 待机下 `lgtv power` 可能误判而无法 WOL 开机
+#### 坑 16：LG Quick Start+ 待机下 `lgtv power` 可能误判而无法 WOL 开机
 * **原因**：LG OLED 开启 Quick Start+ 后，电视待机期间 WebSocket 端口有时仍接受连接，`lgtv power` 会误以为电视还开着而再发一次 `turnOff`。
 * **解决**：[`macos/tv_screen_control.sh`](macos/tv_screen_control.sh) 统一先调 `lgtv power-status` 读取 `getPowerState` 真实状态（精准区分 `Active` / `Screen Off` / `Standby` / `off`），再决定发 `screen-off`、`screen-on`、`off` 或 `on`（Wake-on-LAN）。
 
-#### 坑 16：OpenLogi 中 MX Keys S 计算器键设「原生功能」在 macOS 毫无反应
+#### 坑 17：OpenLogi 中 MX Keys S 计算器键设「原生功能」在 macOS 毫无反应
 * **原因**：选择「原生功能」时键盘发送标准 HID Consumer 键值 `AL Calculator`，Windows 原生响应但 **macOS 原生会直接忽略**。
 * **解决**：在 OpenLogi 中将该键改绑为 **打开应用 → `/System/Applications/Calculator.app`**（或 `RunShellCommand` 执行 `open -a Calculator`）。
 
-#### 坑 17：CleverSwitch 默认 Hook 超时（5s）小于 `lgtv` WebSocket 超时（10s），且日志位置不同
+#### 坑 18：CleverSwitch 默认 Hook 超时（5s）小于 `lgtv` WebSocket 超时（10s），且日志位置不同
 * **超时**：`cleverswitch` 默认 5 秒强制杀掉 Hook；电视刚唤醒或 Wi-Fi 抖动时 `lgtv` 可能超过 5 秒，需在 `config.yaml` 中将 `timeout` 设为 `12`。
 * **日志路径**：macOS 上 Homebrew plist 指向的 `/opt/homebrew/var/log/cleverswitch.log` 通常为空，真实主日志在 `~/Library/Logs/CleverSwitch/cleverswitch.log`；切换脚本与屏控脚本日志分别在同目录的 `on_switch.log` 与 `tv_screen_control.log`。
 
-#### 坑 18：`macos/config.yaml` 同时启用 `SWITCH + CONNECT` 时，切去 Windows 后几秒被拉回 HDMI 2
+#### 坑 19：`macos/config.yaml` 同时启用 `SWITCH + CONNECT` 时，切去 Windows 后几秒被拉回 HDMI 2
 * **现象**：从 macOS 按「设备1」切到 Windows 后，键鼠已留在设备 1，LG 42C4 先切到了 HDMI 1，但隔 1~2 秒又莫名自动跳回 HDMI 2。
 * **原因**：CleverSwitch 内部用 2 线程 `ThreadPoolExecutor` 并发执行 Hook。当键盘在 Mac 端刚唤醒并按下「设备1」或快速来回切换时，`CONNECT (HDMI 2)` 与 `SWITCH (HDMI 1)` 并发触发；只要 `CONNECT` 晚几毫秒写入 `latest_token` 或排在锁后执行，就会在 `HDMI 1` 完成后再补发一次 `HDMI 2`。
 * **解决（二选一）**：
