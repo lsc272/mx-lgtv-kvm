@@ -24,6 +24,8 @@ namespace TvScreenControl
             new Regex("\"state\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex IpFieldRegex =
             new Regex("\"(?:IP|ip)\"\\s*:\\s*\"(\\d+\\.\\d+\\.\\d+\\.\\d+)\"", RegexOptions.Compiled);
+        private static readonly Regex DefaultFieldRegex =
+            new Regex("\"default\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex MacAddressRegex =
             new Regex("\\b([0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})\\b", RegexOptions.Compiled);
 
@@ -264,12 +266,21 @@ namespace TvScreenControl
                 try
                 {
                     string txt = File.ReadAllText(lgtvRemoteCfg, Encoding.UTF8);
-                    Match ipMatch = IpFieldRegex.Match(txt);
+                    string targetKey = info.Ip;
+                    if (string.IsNullOrEmpty(targetKey))
+                    {
+                        Match defMatch = DefaultFieldRegex.Match(txt);
+                        if (defMatch.Success) targetKey = defMatch.Groups[1].Value;
+                    }
+                    string scope = !string.IsNullOrEmpty(targetKey) ? ExtractJsonSection(txt, targetKey) : null;
+                    if (string.IsNullOrEmpty(scope)) scope = txt;
+
+                    Match ipMatch = IpFieldRegex.Match(scope);
                     if (ipMatch.Success && string.IsNullOrEmpty(info.Ip))
                     {
                         info.Ip = ipMatch.Groups[1].Value;
                     }
-                    foreach (Match m in MacAddressRegex.Matches(txt))
+                    foreach (Match m in MacAddressRegex.Matches(scope))
                     {
                         AddUniqueMac(m.Groups[1].Value, seenMacs, info.Macs);
                     }
@@ -289,10 +300,21 @@ namespace TvScreenControl
             if (braceStart < 0) return null;
 
             int depth = 0;
+            bool inString = false;
+            bool escaped = false;
             for (int i = braceStart; i < json.Length; i++)
             {
-                if (json[i] == '{') depth++;
-                else if (json[i] == '}')
+                char c = json[i];
+                if (inString)
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"') { inString = true; continue; }
+                if (c == '{') depth++;
+                else if (c == '}')
                 {
                     depth--;
                     if (depth == 0)
@@ -321,10 +343,17 @@ namespace TvScreenControl
                 using (TcpClient client = new TcpClient())
                 {
                     IAsyncResult ar = client.BeginConnect(ip, port, null, null);
-                    bool signaled = ar.AsyncWaitHandle.WaitOne(timeoutMs, false);
-                    if (!signaled) return false;
-                    client.EndConnect(ar);
-                    return true;
+                    try
+                    {
+                        bool signaled = ar.AsyncWaitHandle.WaitOne(timeoutMs, false);
+                        if (!signaled) return false;
+                        client.EndConnect(ar);
+                        return true;
+                    }
+                    finally
+                    {
+                        try { ar.AsyncWaitHandle.Close(); } catch { }
+                    }
                 }
             }
             catch
@@ -475,14 +504,45 @@ namespace TvScreenControl
             using (Process p = Process.Start(psi))
             {
                 if (p == null) return string.Empty;
-                string stdout = p.StandardOutput.ReadToEnd();
-                string stderr = p.StandardError.ReadToEnd();
+
+                StringBuilder stdoutSb = new StringBuilder();
+                StringBuilder stderrSb = new StringBuilder();
+                object sync = new object();
+
+                p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null)
+                    {
+                        lock (sync) { stdoutSb.Append(e.Data).Append(' '); }
+                    }
+                };
+                p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null)
+                    {
+                        lock (sync) { stderrSb.Append(e.Data).Append(' '); }
+                    }
+                };
+
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+
                 if (!p.WaitForExit(timeoutMs))
                 {
                     try { p.Kill(); } catch { }
                     return "timeout";
                 }
-                string combined = (stdout + " " + stderr).Replace("\r", " ").Replace("\n", " ").Trim();
+                // Flush remaining asynchronous output callbacks
+                p.WaitForExit();
+
+                string combined;
+                lock (sync)
+                {
+                    combined = (stdoutSb.ToString() + " " + stderrSb.ToString())
+                        .Replace("\r", " ")
+                        .Replace("\n", " ")
+                        .Trim();
+                }
                 return combined;
             }
         }

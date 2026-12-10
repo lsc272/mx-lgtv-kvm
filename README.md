@@ -22,7 +22,7 @@ flowchart LR
     E1 --> G["LG OLED 42C4<br/>切换 HDMI 1 (Win) / HDMI 2 (Mac)"]
     E2 --> G
     K1["Windows 锁屏键 (KeyLock)<br/>OpenLogi HID++ Divert"] --> T1["tv_screen_control.exe (原生 C# ~0.4s)<br/>短按: 关屏+锁屏/亮屏+唤醒显示信号<br/>长按: 真待机/WOL开机"]
-    K2["macOS 锁屏键 (KeyLock)<br/>OpenLogi HID++ Divert"] --> T2["tv_screen_control.sh<br/>短按: 关屏+锁屏/唤醒<br/>长按: 真待机/WOL开机"]
+    K2["macOS 锁屏键 (KeyLock)<br/>OpenLogi HID++ Divert"] --> T2["tv_screen_control.sh (单连接 ~0.2s)<br/>短按: 关屏+锁屏/亮屏+唤醒显示信号<br/>长按: 真待机+锁屏/WOL开机"]
     T1 --> G
     T2 --> G
 ```
@@ -72,7 +72,7 @@ mx-lgtv-kvm/
 单个 Logi Bolt 接收器最多可同时连接 6 台设备，**Windows 上只能插 1 个 Bolt 接收器**（详见下方「坑 1」）：
 
 1. 拔掉 Windows 上多余的 Logi Bolt 接收器，只保留 **1 个**（拔下的那枚插到 Mac 给「设备2」用）。
-2. 打开 **Logi Options+** → 点击 **添加设备** → 选择 **Logi Bolt 接收器**。
+2. 打开 **OpenLogi**（或 **Logi Options+**）→ 点击 **添加设备** → 选择 **Logi Bolt 接收器**。
 3. 长按对应设备的「设备1」切换键 3 秒至快闪，完成配对。
 4. 确认 **MX Keys S** 和 **MX Master 3S** 的通道 1 都挂载在**同一个** Bolt 接收器下。
 
@@ -207,8 +207,8 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
 
 利用 OpenLogi 的 `LongPressBinding`（短按 < 500ms / 长按 ≥ 500ms）与 [`macos/tv_screen_control.sh`](macos/tv_screen_control.sh)：
 
-* **短按锁屏键**：关闭 LG 42C4 OLED 面板（`lgtv screen-off`，**不断 HDMI 信号与音频**）+ 调用 macOS 原生 `SACLockScreenImmediate()` 立即锁屏；**在锁屏状态下再次短按锁屏键**，直接触发 `lgtv screen-on` 秒亮屏幕回到密码输入界面（完全无需遥控器！）；若电视已待机则自动 Wake-on-LAN 开机。
-* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`lgtv off`，让 LG 42C4 累计满 4 小时后自动运行 **OLED 像素清理**）+ 同步锁定 macOS ↔ 再次长按（或短按）Wake-on-LAN 开机。
+* **短按锁屏键**：单进程复用同一条 WebSocket 会话（耗时 ~`0.2s`），关闭 LG 42C4 OLED 面板（`turnOffScreen`，**不断 HDMI 信号与音频**，同时兼容电视 `screen saver` 屏保状态）+ 调用 macOS 原生 `SACLockScreenImmediate()` 立即锁屏；**在锁屏状态下再次短按锁屏键**，直接触发 `turnOnScreen` 并调用 `caffeinate -u` 拉起 macOS 显示输出信号，秒亮回到密码输入界面（完全无需遥控器！）；若电视已待机/离线则在 1 秒内快检超时并自动发 Wake-on-LAN 开机。
+* **长按锁屏键（≥ 0.5s）**：真正进入待机关机（`turnOff`，让 LG 42C4 累计满 4 小时后自动运行 **OLED 像素清理**）+ 同步锁定 macOS ↔ 再次长按（或短按）Wake-on-LAN 开机并拉起显示输出。
 
 部署步骤：
 1. 复制控制脚本并验证状态探测：
@@ -337,7 +337,7 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 * **现象**：从 macOS 按「设备1」切到 Windows 后，键鼠已留在设备 1，LG 42C4 先切到了 HDMI 1，但隔 1~2 秒又莫名自动跳回 HDMI 2。
 * **原因**：CleverSwitch 内部用 2 线程 `ThreadPoolExecutor` 并发执行 Hook。当键盘在 Mac 端刚唤醒并按下「设备1」或快速来回切换时，`CONNECT (HDMI 2)` 与 `SWITCH (HDMI 1)` 并发触发；只要 `CONNECT` 晚几毫秒写入 `latest_token` 或排在锁后执行，就会在 `HDMI 1` 完成后再补发一次 `HDMI 2`。
 * **解决（二选一）**：
-  1. **保留 `CONNECT` 但消除竞态（已内置于最新版 [`macos/on_switch.sh`](macos/on_switch.sh)）**：`switch -> 1` 立即记录 `last_switch_out` 时间戳；`connect` 触发后先让步 `0.5s` 并在拿锁前后两次校验，只要 6 秒内刚发生过 `switch -> 1` 就直接跳过。
+  1. **保留 `CONNECT` 但消除竞态（已内置于最新版 [`macos/on_switch.sh`](macos/on_switch.sh)）**：`switch -> 1` 立即记录 `last_switch_out` 时间戳；`connect` 触发后先让步 `0.15s` 并在拿锁前后两次校验，只要 3 秒内刚发生过 `switch -> 1` 就直接跳过（既堵住并发竞态，又不影响快速反悔切回，且比原 `0.5s` 让步提速 350ms）。
   2. **最彻底极简方案**：若 Windows 与 Mac 通常都开机，可直接从 `~/.config/cleverswitch/config.yaml` 删掉 `- CONNECT`，仅保留 `SWITCH`（与 Windows 端对称，彻底零重连干扰），再运行 `brew services restart cleverswitch`。
 
 ---

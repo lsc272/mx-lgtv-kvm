@@ -5,7 +5,7 @@ hooks:
     # CONNECT: 从 Windows 切回 Mac（键盘重连 Bolt）时，即使 Windows 关机也能由 Mac 自动切回 HDMI 2
     # 注意：
     #   1) 若双机通常都开机，最稳妥的做法是删掉 CONNECT 仅保留 SWITCH（与 Windows 端对称，零重连干扰）
-    #   2) 若保留 CONNECT，请务必使用最新版 macos/on_switch.sh（内置 0.5s 让步 + 6s 切出冷却保护，防止切去 Windows 后被拉回 HDMI 2）
+    #   2) 若保留 CONNECT，请务必使用最新版 macos/on_switch.sh（内置 0.15s 让步 + 3s 切出冷却保护，防止切去 Windows 后被拉回 HDMI 2）
     type:
       - SWITCH
       - CONNECT

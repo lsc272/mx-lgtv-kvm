@@ -13,8 +13,8 @@ LAST_SENT_FILE="$STATE_DIR/last_sent"
 LAST_SWITCH_OUT_FILE="$STATE_DIR/last_switch_out"
 
 DEBOUNCE_SEC=2
-SWITCH_OUT_GUARD_SEC=6
-CONNECT_YIELD_SEC=0.5
+SWITCH_OUT_GUARD_SEC=3
+CONNECT_YIELD_SEC=0.15
 MAX_ATTEMPTS=2
 RETRY_DELAY_SEC=0.5
 
@@ -85,7 +85,7 @@ is_recent_switch_out() {
 
 # 防止并发竞态：
 #   1) 按设备 1 切出到 Windows 时立即记录切出时间戳
-#   2) 收到 CONNECT 时先让步 0.5s，若 6s 内刚发生过 switch -> 1 则直接忽略，避免把电视拉回 HDMI 2
+#   2) 收到 CONNECT 时先让步 0.15s，若 3s 内刚发生过 switch -> 1 则直接忽略，避免把电视拉回 HDMI 2
 if [ "$EVENT" = "switch" ] && [ "$TARGET_INPUT" = "1" ]; then
   printf '%s\n' "$(date +%s)" > "${LAST_SWITCH_OUT_FILE}.$$" && mv "${LAST_SWITCH_OUT_FILE}.$$" "$LAST_SWITCH_OUT_FILE"
 elif [ "$EVENT" = "connect" ]; then
