@@ -1,0 +1,5 @@
+hooks:
+  monitorFollowsKeyboard:
+    path: '~/.config/cleverswitch/on_switch.bat'
+    type: SWITCH
+    timeout: 10
