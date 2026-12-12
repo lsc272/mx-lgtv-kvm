@@ -102,7 +102,7 @@ flowchart LR
 
 ```text
 mx-lgtv-kvm/
-├── README.md                              # 本指南（Windows + macOS 完整步骤 + 19 条踩坑清单）
+├── README.md                              # 本指南（Windows + macOS 完整步骤 + 20 条踩坑清单）
 ├── LICENSE                                # MIT 开源协议
 ├── assets/
 │   ├── hero-banner.jpg                    # 仓库顶部主题横幅
@@ -119,7 +119,7 @@ mx-lgtv-kvm/
     ├── config.yaml                        # macOS CleverSwitch Hook 配置（SWITCH + CONNECT，timeout: 12）
     ├── on_switch.sh                       # macOS HDMI 切换脚本（防抖 + 原子锁防乱序 + 失败重试 + 日志轮转）
     ├── tv_screen_control.sh               # LG OLED 屏控脚本（短按: 关屏+锁屏↔亮屏；长按: 待机↔WOL开机）
-    ├── openlogi_bindings.example.toml     # OpenLogi 键位示例（计算器键、截屏/录屏、锁屏键控电视）
+    ├── openlogi_bindings.example.toml     # OpenLogi 键位示例（计算器键、截屏/录屏、听写键/鼠标语音输入、锁屏键控电视）
     └── bolt_slot_tool.c                   # macOS IOKit Logi Bolt 1~6 号槽位查看与僵尸重复槽位解绑工具
 ```
 
@@ -309,7 +309,7 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
    ~/.config/lgtvremote/tv_screen_control.sh status
    ```
 
-2. 参考 [`macos/openlogi_bindings.example.toml`](macos/openlogi_bindings.example.toml)，将 `KeyCalculator`、`KeyLock`（以及可选的 `KeyScreenCapture`）段落合并进 `~/.config/openlogi/config.toml` 中你对应 MX Keys S 的设备节（替换 `YOUR_MX_KEYS_S_SERIAL` 和 `/Users/YOUR_USER`）。
+2. 参考 [`macos/openlogi_bindings.example.toml`](macos/openlogi_bindings.example.toml)，将 `KeyCalculator`、`KeyDictation`、`KeyLock`（以及可选的 `KeyScreenCapture` / 鼠标 `DpiToggle`）段落合并进 `~/.config/openlogi/config.toml` 中你对应的设备节（替换设备全小写 `serial` 和 `/Users/YOUR_USER`）。
 3. 重载 OpenLogi 后台服务生效：
 
    ```bash
@@ -336,9 +336,21 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 * **macOS 端**：使用纯黑壁纸（`#000000`）、开启深色模式、自动隐藏菜单栏与程序坞（Dock），并设一个「触发角 → 将显示器置于睡眠状态」。
 * **LG 42C4 电视端**：关闭「无信号背景画廊」、开启「OLED 面板保养（屏幕移动 + 调整徽标亮度：高）」；**平时不要拔电视电源**，让电视在待机期间自动完成像素清理（Pixel Cleaning）。
 
+### Step 5（进阶）：将 MX Keys S「F5 听写键」与鼠标按键绑定到微信输入法语音输入
+
+如果平时使用 **微信输入法（WeType）** 做语音输入（例如配合桌面外置麦克风或 DJI Mic Mini），可以用 OpenLogi 的 `short / long` 嵌套 `HoldShortcut` 把键盘 **F5 听写键（`KeyDictation`）** 做成单键双模，同时把 **MX Master 3S 滚轮下方「灵敏度切换键（`DpiToggle`）」** 也绑成一键免提说话：
+
+1. **确认系统权限**：在 **系统设置 → 隐私与安全性 → 辅助功能**（新版 macOS 已更名为 **「设备控制和数据访问」**）中确认已开启 **微信输入法（WeType）**（若列表缺失，可从 `/Library/Input Methods/WeType.app` 拖入）。
+2. **在微信输入法中自定义非 `Fn` 组合键**：打开 **微信输入法设置 → 语音输入**，开启 **「快捷键全局生效」**，并用**左手边修饰键**录入不冲突组合键：
+   * **启动语音输入**（按一下开说，按任意键结束）→ **`左⌃ 左⌥ V`**
+   * **按住说话**（按住说，松手结束）→ **`左⌃ 左⌥ B`**
+3. **写入 OpenLogi 配置并重载**：参考 [`macos/openlogi_bindings.example.toml`](macos/openlogi_bindings.example.toml) 合并 `KeyDictation` 与 `DpiToggle` 段落后，执行 `launchctl kickstart -k "gui/$(id -u)/org.openlogi.agent.service"` 即可生效：
+   * **短按 F5 听写键（< 0.5s）** / **单击鼠标 `DpiToggle`** → 启动免提语音输入；
+   * **长按住 F5 听写键（≥ 0.5s）** → 按住说话，松手即刻结束上屏。
+
 ---
 
-## 三、实测踩坑与优化总结（共 19 条）
+## 三、实测踩坑与优化总结（共 20 条）
 
 ### 常见故障速查索引
 
@@ -353,6 +365,7 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 | 从 macOS 切到 Windows 后，几秒钟又自动跳回 HDMI 2 | macOS | [坑 19](#坑-19macosconfigyaml-同时启用-switch--connect-时切去-windows-后几秒被拉回-hdmi-2) |
 | 重复配对 Bolt 槽位一路跳到 3/4 号且界面删不掉 | macOS | [坑 14](#坑-14重复添加-bolt-设备一路跳到槽位-3--4且界面里看不到旧槽位) |
 | LG Quick Start+ 待机下误判开机状态导致无法 WOL | macOS | [坑 16](#坑-16lg-quick-start-待机下-lgtv-power-可能误判而无法-wol-开机) |
+| OpenLogi 听写键绑定微信输入法语音输入不生效 / 长按无反应 | macOS | [坑 20](#坑-20openlogi-听写键绑定微信输入法语音输入时外接-fn-无效与左右-option-区分陷阱) |
 
 <details open>
 <summary><strong>Windows 端踩坑（坑 1 ～ 坑 12）</strong></summary>
@@ -438,7 +451,7 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 </details>
 
 <details open>
-<summary><strong>macOS 端踩坑（坑 13 ～ 坑 19）</strong></summary>
+<summary><strong>macOS 端踩坑（坑 13 ～ 坑 20）</strong></summary>
 
 #### 坑 13：从蓝牙切换到 Bolt 后 CleverSwitch 仍滞留旧缓存
 
@@ -485,6 +498,13 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 * **解决（二选一）**：
   1. **保留 `CONNECT` 但消除竞态（已内置于最新版 [`macos/on_switch.sh`](macos/on_switch.sh)）**：`switch -> 1` 立即记录 `last_switch_out` 时间戳；`connect` 触发后先让步 `0.15s` 并在拿锁前后两次校验，只要 3 秒内刚发生过 `switch -> 1` 就直接跳过（既堵住并发竞态，又不影响快速反悔切回，且比原 `0.5s` 让步提速 350ms）。
   2. **最彻底极简方案**：若 Windows 与 Mac 通常都开机，可直接从 `~/.config/cleverswitch/config.yaml` 删掉 `- CONNECT`，仅保留 `SWITCH`（与 Windows 端对称，彻底零重连干扰），再运行 `brew services restart cleverswitch`。
+
+#### 坑 20：OpenLogi 听写键绑定微信输入法语音输入时，外接 `Fn` 无效与左右 `Option` 区分陷阱
+
+* **现象 1（默认 `Fn` / `Fn + Space` 无效）**：微信输入法默认语音快捷键为 `Fn` 与 `Fn + Space`（macOS keyCode `63`），但 MX Keys S 的 `Fn` 为键盘本地硬件修饰键，不向 macOS 发送 keyCode `63`，OpenLogi 也无法模拟苹果 `Fn` 键。
+* **现象 2（录成 `右⌥ B` 后长按听写键无反应）**：微信输入法底层按精确物理 `keyCode` 数组匹配快捷键，**严格区分左 `Option`（`58`）与右 `Option`（`61`）**；而 OpenLogi 的 `CustomShortcut` / `HoldShortcut` 中的 `Ctrl` / `Alt` 统一发送左 `Ctrl`（`59`）与左 `Option`（`58`）。若在微信输入法中误用右手按出 `右⌥ B`，OpenLogi 发送 `Alt+B` 将无法命中。
+* **现象 3（找不到辅助功能或 `WeType.app`）**：微信输入法全局语音快捷键需开启辅助功能权限；新版 macOS 已将该项改名为 **「隐私与安全性 → 设备控制和数据访问」**，且输入法本体位于 `/Library/Input Methods/WeType.app`（不在 `/Applications`）。
+* **解决**：在微信输入法语音设置中开启「快捷键全局生效」，统一用**左手边**修饰键录入 **`左⌃ 左⌥ V`**（启动语音输入）和 **`左⌃ 左⌥ B`**（按住说话），即可与 OpenLogi 的 `short = { CustomShortcut = "Ctrl+Alt+V" }`、`long = { HoldShortcut = "Ctrl+Alt+B" }`（及鼠标 `DpiToggle`）完美匹配。*(注：MX Master 3S 滚轮下方 `DpiToggle` 原厂为防误触硬微动，按压克数偏重属正常物理手感，追求轻脆手感可改绑至侧键 `Forward` 的 `long` 动作。)*
 
 </details>
 

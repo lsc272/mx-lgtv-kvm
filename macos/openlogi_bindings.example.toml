@@ -1,8 +1,10 @@
-# OpenLogi (macOS) MX Keys S 键位配置片段示例
-# 将以下段落合并到 ~/.config/openlogi/config.toml 中对应的 MX Keys S 设备节下：
-#   1. 将 YOUR_MX_KEYS_S_SERIAL 替换为你的设备实际 serial（可在原 config.toml 中查看）
+# OpenLogi (macOS) MX Keys S + MX Master 3S 键位配置片段示例
+# 将以下段落合并到 ~/.config/openlogi/config.toml 中对应设备节下：
+#   1. 将 YOUR_MX_KEYS_S_SERIAL / YOUR_MX_MASTER_3S_SERIAL 替换为你的设备实际全小写 serial（可在原 config.toml 中查看）
 #   2. 将 /Users/YOUR_USER 替换为你的实际主目录绝对路径
 #   3. 注意：short/long 长短按双动作配置好后，不要再去 OpenLogi 图形界面重选该键，否则会覆盖回单动作
+
+# ==================== MX Keys S ====================
 
 # 1) 计算器键：macOS 原生不响应标准 AL Calculator 键值，需显式绑定打开系统计算器
 [devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyCalculator.OpenApplication]
@@ -14,9 +16,25 @@ display_name = "Calculator"
 # short = { CustomShortcut = "Cmd+Shift+4" }
 # long = { CustomShortcut = "Cmd+Shift+5" }
 
-# 3) 锁屏键（方案 C）：
+# 3) 听写键（F5 / KeyDictation）绑定微信输入法（WeType）单键双模语音输入：
+#    - 短按 (< 500ms)：启动免提语音输入（连续说，按任意键结束）
+#    - 长按 (>= 500ms)：按住说话（HoldShortcut 持续按住，松开听写键立即结束上屏）
+#    ⚠️ 微信输入法设置 → 语音输入中需开启「快捷键全局生效」，且必须使用【左手边】修饰键录入：
+#       启动语音输入 = 左⌃ 左⌥ V   |   按住说话 = 左⌃ 左⌥ B
+#       （微信输入法严格区分左右 Option，而 OpenLogi 发送左 Ctrl + 左 Option）
+[devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyDictation]
+short = { CustomShortcut = "Ctrl+Alt+V" }
+long = { HoldShortcut = "Ctrl+Alt+B" }
+
+# 4) 锁屏键（方案 C）：
 #    - 短按 (< 500ms)：关闭 LG OLED 面板 + macOS 锁屏 <-> 锁屏状态下再短按直接亮屏唤醒
 #    - 长按 (>= 500ms)：真正待机关机（触发 OLED 像素清理）+ macOS 锁屏 <-> Wake-on-LAN 开机
 [devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyLock]
 short = { RunShellCommand = "/Users/YOUR_USER/.config/lgtvremote/tv_screen_control.sh screen" }
 long = { RunShellCommand = "/Users/YOUR_USER/.config/lgtvremote/tv_screen_control.sh power" }
+
+# ==================== MX Master 3S ====================
+
+# 5) 滚轮下方「灵敏度切换键（DpiToggle）」（可选）：一键触发微信输入法启动语音输入
+[devices."serial:YOUR_MX_MASTER_3S_SERIAL".bindings.DpiToggle]
+CustomShortcut = "Ctrl+Alt+V"
