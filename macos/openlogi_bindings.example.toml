@@ -18,12 +18,15 @@ display_name = "Calculator"
 
 # 3) 听写键（F5 / KeyDictation）绑定微信输入法（WeType）单键双模语音输入：
 #    - 短按 (< 500ms)：启动免提语音输入（连续说，按任意键结束）
-#    - 长按 (>= 500ms)：按住说话（HoldShortcut 持续按住，松开听写键立即结束上屏）
+#      * macOS 27.3 推荐调用编译后的 macos/send_voice_toggle（1ms/2ms 逐键 CGEvent，总耗时 6ms），
+#        彻底避免 OpenLogi v0.9.0 CustomShortcut 0us 4 帧连发被 DriverKit/WeType 吞帧；
+#      * 旧版 macOS 若无吞帧问题，也可直接写 short = { CustomShortcut = "Ctrl+Alt+V" }
+#    - 长按 (>= 500ms)：按住说话（HoldShortcut 逐键按住，松开听写键立即结束上屏）
 #    ⚠️ 微信输入法设置 → 语音输入中需开启「快捷键全局生效」，且必须使用【左手边】修饰键录入：
 #       启动语音输入 = 左⌃ 左⌥ V   |   按住说话 = 左⌃ 左⌥ B
-#       （微信输入法严格区分左右 Option，而 OpenLogi 发送左 Ctrl + 左 Option）
+#       （微信输入法严格区分左右 Option，而 OpenLogi / send_voice_toggle 均发送左 Ctrl + 左 Option）
 [devices."serial:YOUR_MX_KEYS_S_SERIAL".bindings.KeyDictation]
-short = { CustomShortcut = "Ctrl+Alt+V" }
+short = { RunShellCommand = "/Users/YOUR_USER/.config/openlogi/send_voice_toggle" }
 long = { HoldShortcut = "Ctrl+Alt+B" }
 
 # 4) 锁屏键（方案 C）：
@@ -36,5 +39,7 @@ long = { RunShellCommand = "/Users/YOUR_USER/.config/lgtvremote/tv_screen_contro
 # ==================== MX Master 3S ====================
 
 # 5) 滚轮下方「灵敏度切换键（DpiToggle）」（可选）：一键触发微信输入法启动语音输入
+#    * 推荐使用 HoldShortcut 而非 CustomShortcut：按下瞬间 0ms 逐键上报，手指物理按压自然带 ~80-150ms 间隔，
+#      无需外部工具即可在 macOS 27.3 下 100% 稳定触发且松手后语音框继续保持开启
 [devices."serial:YOUR_MX_MASTER_3S_SERIAL".bindings.DpiToggle]
-CustomShortcut = "Ctrl+Alt+V"
+HoldShortcut = "Ctrl+Alt+V"

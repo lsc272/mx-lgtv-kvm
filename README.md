@@ -22,7 +22,7 @@
   <a href="#目录结构">目录结构</a> ·
   <a href="#一windows-端配置教程设备-1--hdmi-1">Windows 教程</a> ·
   <a href="#二macos-端配置教程设备-2--hdmi-2--openlogi-护屏控制">macOS 教程</a> ·
-  <a href="#三实测踩坑与优化总结共-19-条">19 条踩坑手册</a>
+  <a href="#三实测踩坑与优化总结共-22-条">22 条踩坑手册</a>
 </p>
 
 </div>
@@ -102,7 +102,7 @@ flowchart LR
 
 ```text
 mx-lgtv-kvm/
-├── README.md                              # 本指南（Windows + macOS 完整步骤 + 20 条踩坑清单）
+├── README.md                              # 本指南（Windows + macOS 完整步骤 + 22 条踩坑清单）
 ├── LICENSE                                # MIT 开源协议
 ├── assets/
 │   ├── hero-banner.jpg                    # 仓库顶部主题横幅
@@ -120,6 +120,7 @@ mx-lgtv-kvm/
     ├── on_switch.sh                       # macOS HDMI 切换脚本（防抖 + 原子锁防乱序 + 失败重试 + 日志轮转）
     ├── tv_screen_control.sh               # LG OLED 屏控脚本（短按: 关屏+锁屏↔亮屏；长按: 待机↔WOL开机）
     ├── openlogi_bindings.example.toml     # OpenLogi 键位示例（计算器键、截屏/录屏、听写键/鼠标语音输入、锁屏键控电视）
+    ├── send_voice_toggle.c                # macOS 27.3 专用轻量原生 C 发键工具（1ms/2ms 逐键 CGEvent，防 CustomShortcut 吞帧）
     └── bolt_slot_tool.c                   # macOS IOKit Logi Bolt 1~6 号槽位查看与僵尸重复槽位解绑工具
 ```
 
@@ -230,7 +231,7 @@ INFO ... Sending host change to 'MX Master 3S' -> host 2
 ### 前置准备（macOS）
 
 1. **[OpenLogi](https://github.com/AprilNEA/OpenLogi)**（推荐替代臃肿的 Logi Options+）：轻量级开源 Rust 工具，支持直接管理 Logi Bolt 接收器配对、键位重映射与 `short/long` 长短按双动作，可与 CleverSwitch 和谐共存。
-   * 需在 **系统设置 → 隐私与安全性** 中为 OpenLogi 授予 **辅助功能** 与 **输入监控** 权限。
+   * 需在 **系统设置 → 隐私与安全性** 中授予 **输入监控** 与 **辅助功能** 权限（**macOS 27.3+** 中原「辅助功能 / 设备控制和数据访问」已改名并收紧为 **「系统与App保护覆盖」**，添加时务必选择 **「覆盖系统保护」**，并确保把后台代理 `/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent.app` 也加入列表，详见「[坑 21](#坑-21macos-273-权限收紧为系统与app保护覆盖且-openlogi-customshortcut-零延迟连发吞帧)」）。
 2. **[CleverSwitch](https://github.com/MikalaiBarysevich/CleverSwitch)**：通过 Homebrew 安装并设为后台服务：
 
    ```bash
@@ -340,17 +341,25 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 
 如果平时使用 **微信输入法（WeType）** 做语音输入（例如配合桌面外置麦克风或 DJI Mic Mini），可以用 OpenLogi 的 `short / long` 嵌套 `HoldShortcut` 把键盘 **F5 听写键（`KeyDictation`）** 做成单键双模，同时把 **MX Master 3S 滚轮下方「灵敏度切换键（`DpiToggle`）」** 也绑成一键免提说话：
 
-1. **确认系统权限**：在 **系统设置 → 隐私与安全性 → 辅助功能**（新版 macOS 已更名为 **「设备控制和数据访问」**）中确认已开启 **微信输入法（WeType）**（若列表缺失，可从 `/Library/Input Methods/WeType.app` 拖入）。
+1. **确认系统权限**：在 **系统设置 → 隐私与安全性 → 系统与App保护覆盖**（旧版 macOS 为「设备控制和数据访问 / 辅助功能」）中，确认已同时添加并授权 **微信输入法**（`/Library/Input Methods/WeType.app`）与 **OpenLogi Agent**（`/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent.app`），保护级别选 **「覆盖系统保护」**；同时确认「输入监控」已开启 `OpenLogi Agent`、「麦克风」已开启微信输入法。
 2. **在微信输入法中自定义非 `Fn` 组合键**：打开 **微信输入法设置 → 语音输入**，开启 **「快捷键全局生效」**，并用**左手边修饰键**录入不冲突组合键：
    * **启动语音输入**（按一下开说，按任意键结束）→ **`左⌃ 左⌥ V`**
    * **按住说话**（按住说，松手结束）→ **`左⌃ 左⌥ B`**
-3. **写入 OpenLogi 配置并重载**：参考 [`macos/openlogi_bindings.example.toml`](macos/openlogi_bindings.example.toml) 合并 `KeyDictation` 与 `DpiToggle` 段落后，执行 `launchctl kickstart -k "gui/$(id -u)/org.openlogi.agent.service"` 即可生效：
-   * **短按 F5 听写键（< 0.5s）** / **单击鼠标 `DpiToggle`** → 启动免提语音输入；
+3. **编译原生防吞帧发键工具（macOS 27.3 必需，仅 ~33 KB）**：
+
+   ```bash
+   clang -O2 -Wall -Wextra -framework CoreGraphics -framework CoreFoundation \
+     macos/send_voice_toggle.c -o ~/.config/openlogi/send_voice_toggle
+   chmod 755 ~/.config/openlogi/send_voice_toggle
+   ```
+
+4. **写入 OpenLogi 配置并重载**：参考 [`macos/openlogi_bindings.example.toml`](macos/openlogi_bindings.example.toml) 合并 `KeyDictation`（短按调用 `send_voice_toggle`，长按 `HoldShortcut = "Ctrl+Alt+B"`）与鼠标 `DpiToggle`（直接原生 **`HoldShortcut = "Ctrl+Alt+V"`**，按下即触发零脚本开销），然后重载 OpenLogi 后台服务（若存在独立拉起的 `openlogi-agent` 占锁，先退出再拉起，见「[坑 21](#坑-21macos-273-权限收紧为系统与app保护覆盖且-openlogi-customshortcut-零延迟连发吞帧)」）：
+   * **短按 F5 听写键（< 0.5s）** / **单击鼠标 `DpiToggle`** → 启动免提语音输入（实测按下到弹框仅 `2ms` / `0ms`）；
    * **长按住 F5 听写键（≥ 0.5s）** → 按住说话，松手即刻结束上屏。
 
 ---
 
-## 三、实测踩坑与优化总结（共 20 条）
+## 三、实测踩坑与优化总结（共 22 条）
 
 ### 常见故障速查索引
 
@@ -366,6 +375,8 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 | 重复配对 Bolt 槽位一路跳到 3/4 号且界面删不掉 | macOS | [坑 14](#坑-14重复添加-bolt-设备一路跳到槽位-3--4且界面里看不到旧槽位) |
 | LG Quick Start+ 待机下误判开机状态导致无法 WOL | macOS | [坑 16](#坑-16lg-quick-start-待机下-lgtv-power-可能误判而无法-wol-开机) |
 | OpenLogi 听写键绑定微信输入法语音输入不生效 / 长按无反应 | macOS | [坑 20](#坑-20openlogi-听写键绑定微信输入法语音输入时外接-fn-无效与左右-option-区分陷阱) |
+| 升级 macOS 27.3 后听写键长按有效、单按失效、鼠标双击偶发 | macOS | [坑 21](#坑-21macos-273-权限收紧为系统与app保护覆盖且-openlogi-customshortcut-零延迟连发吞帧) |
+| 更换同型号新键盘后 OpenLogi 配置全丢、顶部键变 F1–F12 | macOS / 双端 | [坑 22](#坑-22更换同型号新键盘后-openlogi-配置全丢且新键盘默认开启-fn-锁) |
 
 <details open>
 <summary><strong>Windows 端踩坑（坑 1 ～ 坑 12）</strong></summary>
@@ -451,7 +462,7 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 </details>
 
 <details open>
-<summary><strong>macOS 端踩坑（坑 13 ～ 坑 20）</strong></summary>
+<summary><strong>macOS 端踩坑（坑 13 ～ 坑 22）</strong></summary>
 
 #### 坑 13：从蓝牙切换到 Bolt 后 CleverSwitch 仍滞留旧缓存
 
@@ -503,8 +514,34 @@ sudo pmset -a sleep 0 disksleep 0 displaysleep 3
 
 * **现象 1（默认 `Fn` / `Fn + Space` 无效）**：微信输入法默认语音快捷键为 `Fn` 与 `Fn + Space`（macOS keyCode `63`），但 MX Keys S 的 `Fn` 为键盘本地硬件修饰键，不向 macOS 发送 keyCode `63`，OpenLogi 也无法模拟苹果 `Fn` 键。
 * **现象 2（录成 `右⌥ B` 后长按听写键无反应）**：微信输入法底层按精确物理 `keyCode` 数组匹配快捷键，**严格区分左 `Option`（`58`）与右 `Option`（`61`）**；而 OpenLogi 的 `CustomShortcut` / `HoldShortcut` 中的 `Ctrl` / `Alt` 统一发送左 `Ctrl`（`59`）与左 `Option`（`58`）。若在微信输入法中误用右手按出 `右⌥ B`，OpenLogi 发送 `Alt+B` 将无法命中。
-* **现象 3（找不到辅助功能或 `WeType.app`）**：微信输入法全局语音快捷键需开启辅助功能权限；新版 macOS 已将该项改名为 **「隐私与安全性 → 设备控制和数据访问」**，且输入法本体位于 `/Library/Input Methods/WeType.app`（不在 `/Applications`）。
-* **解决**：在微信输入法语音设置中开启「快捷键全局生效」，统一用**左手边**修饰键录入 **`左⌃ 左⌥ V`**（启动语音输入）和 **`左⌃ 左⌥ B`**（按住说话），即可与 OpenLogi 的 `short = { CustomShortcut = "Ctrl+Alt+V" }`、`long = { HoldShortcut = "Ctrl+Alt+B" }`（及鼠标 `DpiToggle`）完美匹配。*(注：MX Master 3S 滚轮下方 `DpiToggle` 原厂为防误触硬微动，按压克数偏重属正常物理手感，追求轻脆手感可改绑至侧键 `Forward` 的 `long` 动作。)*
+* **现象 3（找不到辅助功能或 `WeType.app`）**：微信输入法全局语音快捷键需开启辅助功能权限；macOS 26/27 已陆续将该项改名为 **「设备控制和数据访问」** / **「系统与App保护覆盖」**，且输入法本体位于 `/Library/Input Methods/WeType.app`（不在 `/Applications`）。
+* **解决**：在微信输入法语音设置中开启「快捷键全局生效」，统一用**左手边**修饰键录入 **`左⌃ 左⌥ V`**（启动语音输入）和 **`左⌃ 左⌥ B`**（按住说话），即可与 OpenLogi 完美匹配（macOS 27.3 下短按与鼠标防吞帧写法见下方「[坑 21](#坑-21macos-273-权限收紧为系统与app保护覆盖且-openlogi-customshortcut-零延迟连发吞帧)」）。*(注：MX Master 3S 滚轮下方 `DpiToggle` 原厂为防误触硬微动，按压克数偏重属正常物理手感，追求轻脆手感可改绑至侧键 `Forward` 的 `long` 动作。)*
+
+#### 坑 21：macOS 27.3 权限收紧为「系统与App保护覆盖」，且 OpenLogi `CustomShortcut` 零延迟连发吞帧
+
+* **现象**：升级 **macOS 27.3** 后，OpenLogi 触发脚本的锁屏键/背光键与打开计算器键仍正常，但绑定到微信输入法语音输入的键盘听写键与鼠标 `DpiToggle` 全部失灵；重授权限后出现极反直觉的现象——**长按听写键（`HoldShortcut = "Ctrl+Alt+B"`）每次都能弹框，单按听写键与单击鼠标 `DpiToggle`（`CustomShortcut = "Ctrl+Alt+V"`）却没反应，双击鼠标反而偶尔能弹**。
+* **两层根因**：
+  1. **macOS 27.3 权限拆分与老进程未刷新**：macOS 27.3 将原「设备控制和数据访问 / 辅助功能」拆分为 **「系统与App保护覆盖」**（`ACCESSIBILITY`），需给实际发键的嵌套代理 `/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent.app` 与 `/Library/Input Methods/WeType.app` 明确移除重加并选择 **「覆盖系统保护」**，随后**必须重启仍停留在授权前的旧 `WeType` 进程**（以及若存在 GUI 独立拉起的 `openlogi-agent` 占着 `agent.lock`，直接 `launchctl kickstart` 会撞锁退出，需先 `kill` 旧进程再拉起）。
+  2. **`virtual_keyboard.rs` 零延迟 4 帧连发被吞**：核对 OpenLogi `v0.9.0` 源码发现，`CustomShortcut` 调用 `Keyboard::tap()` 在**几十微秒内（0ms 间隔）**连续发送 4 帧虚拟 HID 报告（同时按修饰键 → 按 `V` → 松 `V` → 同时松修饰键），在 macOS 27.3 的 DriverKit 键盘驱动（`BatchInterval = 1ms`）与微信输入法 `ShortcutKeyMonitor` 中极易被合并丢帧；而 `HoldShortcut` 调用 `hold_keys()` 逐键独立上报且随物理按压天然保持几十～几百毫秒，因此 100% 稳定。
+* **解决与实测延迟边界**：
+  1. **鼠标 `DpiToggle`**：直接将 `CustomShortcut = "Ctrl+Alt+V"` 改为原生 **`HoldShortcut = "Ctrl+Alt+V"`**（按下瞬间 `0ms` 逐键触发、手指自然松开即释放，零脚本开销）。
+  2. **键盘听写键短按 `KeyDictation.short`**：编译仓库附带的 [`macos/send_voice_toggle.c`](macos/send_voice_toggle.c) 至 `~/.config/openlogi/send_voice_toggle`，以标准 `CGEventPost(kCGHIDEventTap)` 逐键发送 `左⌃(59)` → `左⌥(58)` → `V(9)`（按下与松开独立带毫秒间隔）。
+  3. **4 轮实测最低稳定边界（LG 42C4 120Hz，单帧 8.3ms）**：
+
+     | 档位 (`mod_ms` / `hold_ms`) | 按下到弹框延迟 | 总执行耗时 | 实测结果 |
+     | :--- | :---: | :---: | :--- |
+     | `0ms / 0ms` | `0ms` | `< 1ms` | 大部分成功，偶发漏 1 次（触及下限） |
+     | `0ms / 1ms` | `0ms` | `1ms` | **10+ 次全中**（实测物理极限，只要 `V Down/Up` 有 `1ms` 间隔即不撞车） |
+     | **`1ms / 2ms`（固化默认）** | **`2ms`** | **`6ms`** | **10+ 次全中**（小于 120Hz 单帧 `8.3ms`，兼顾 CPU 高负载抖动余量） |
+     | `2ms / 5ms` | `4ms` | `13ms` | **10/10 全中** |
+
+#### 坑 22：更换同型号新键盘后 OpenLogi 配置“全丢”，且新键盘默认开启 Fn 锁
+
+* **现象**：更换了一把全新的同型号 MX Keys S 后，重新配对到 Bolt 接收器发现原先所有按键绑定全部消失，且部分顶部功能键按下去没反应。
+* **原因与解决**：
+  1. **按序列号隔离配置**：OpenLogi 按硬件全小写序列号（`serial:xxxxxxxxxxxx`）索引绑定，换新键盘后旧绑定仍完整保存在 `~/.config/openlogi/config.toml.backup.1` 中；只需把旧序列号下的 `[devices."serial:<旧序列号>".bindings.*]` 段落迁到新全小写序列号下并重载服务即可无损恢复（**Windows 端若同步换绑新键盘，也需同样替换序列号**）。
+  2. **刷新 CleverSwitch 缓存**：同型号新旧键盘固件特性索引可能存在细微差异，换新键盘后建议删除 `~/.config/cleverswitch/device_cache.json` 并重启 CleverSwitch 重新完整发现设备。
+  3. **检查新键盘 Fn 锁状态**：可用 `openlogi api fn-lock --device "<设备ID>"` 检查；若新键盘处于 `fn_lock = true`（顶部行默认输出标准 `F1–F12`），按一下键盘上的 **`Fn + Esc`** 关闭 Fn 锁即可恢复听写/背光/截屏等功能键直出。
 
 </details>
 
